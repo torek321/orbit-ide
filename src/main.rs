@@ -1,9 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent;
+mod customizations;
 mod icons;
+mod mentions;
 mod provider;
-mod skills;
+mod scheduler;
+mod security;
+mod slash_commands;
 mod store;
+mod terminal;
 mod tools;
 mod types;
 mod ui;
@@ -14,8 +20,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Orbit")
-            .with_inner_size([1320.0, 820.0])
-            .with_min_inner_size([860.0, 560.0]),
+            .with_inner_size([1360.0, 840.0])
+            .with_min_inner_size([900.0, 580.0]),
         ..Default::default()
     };
 

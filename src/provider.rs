@@ -1,51 +1,55 @@
-use std::sync::mpsc::{self, Sender};
+use std::io::{BufRead, BufReader};
 use std::time::{Duration, Instant};
 
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
 
-use crate::tools::{anthropic_tool_schemas, execute_tool, gemini_tool_schemas, openai_tool_schemas};
+use crate::agent::agent_loop::{dispatch_tool_safely, local_slash_args, AgentTurnParams};
+use crate::tools::{
+    anthropic_tool_schemas, gemini_tool_schemas, openai_tool_schemas, ToolContext,
+};
 use crate::types::{
-    model_context_window, AgentEvent, ApprovalRequest, ChatMessage, PermissionMode,
-    ProviderConfig, ProviderKind, Role, UsageMetrics,
+    model_context_window, resolve_api_model, AgentEvent, Attachment, ChatMessage, ProviderConfig,
+    ProviderKind, Role, UsageMetrics,
 };
 
-pub fn run_agent_turn(
-    config: ProviderConfig,
-    permissions: PermissionMode,
-    workspace: String,
-    system_prompt: String,
-    history: Vec<ChatMessage>,
-    user_input: String,
-    tx: Sender<AgentEvent>,
-) {
+pub fn run_provider_turn(params: AgentTurnParams) {
+    let tx = params.tx.clone();
+    let tool_ctx = ToolContext {
+        session_id: &params.session_id,
+        workspace: &params.workspace,
+        config: &params.config,
+        security: &params.security,
+        tasks: &params.tasks,
+        subagents: &params.subagents,
+        mcp_cfg: &params.mcp_cfg,
+        mcp_tools: &params.mcp_tools,
+        tx: &params.tx,
+    };
+
     // Built-in local slash commands work even without an API key
-    if let Some(result) = try_local_slash_command(permissions, &workspace, &user_input, &tx) {
-        let _ = tx.send(AgentEvent::Finished(result));
+    if let Some((tool, args)) = local_slash_args(params.user_input.trim()) {
+        let output = dispatch_tool_safely(&tool_ctx, &params.hooks, tool, &args);
+        let summary = format!("```text\n{output}\n```");
+        let _ = tx.send(AgentEvent::MessageAdded(ChatMessage::tool(tool, summary)));
+        let _ = tx.send(AgentEvent::Finished(Ok(())));
         return;
     }
 
-    if config.kind != ProviderKind::Ollama && config.api_key.trim().is_empty() {
+    if params.config.kind != ProviderKind::Ollama && params.config.api_key.trim().is_empty() {
         let msg = format!(
             "No hay API key configurada para **{}**.\n\n\
              Puedes:\n\
              1. Abrir **Ajustes** y pegar tu API key (o cambiar a **Ollama Local**).\n\
-             2. O probar ya mismo las herramientas locales con comandos rápidos:\n\
-             - `/ls .`\n\
-             - `/read Cargo.toml`\n\
-             - `/search fn main`\n\
-             - `/run cargo --version`",
-            config.kind.label()
+             2. O probar las herramientas locales con comandos rápidos: `/ls .`, `/read Cargo.toml`, `/search fn main`, `/run cargo --version`.",
+            params.config.kind.label()
         );
         let _ = tx.send(AgentEvent::MessageAdded(ChatMessage::new(Role::Assistant, msg)));
         let _ = tx.send(AgentEvent::Finished(Ok(())));
         return;
     }
 
-    let client = match Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()
-    {
+    let client = match Client::builder().timeout(Duration::from_secs(180)).build() {
         Ok(c) => c,
         Err(e) => {
             let _ = tx.send(AgentEvent::Finished(Err(format!("HTTP client error: {e}"))));
@@ -53,104 +57,121 @@ pub fn run_agent_turn(
         }
     };
 
-    let res = match config.kind {
-        ProviderKind::OpenAiCompatible | ProviderKind::Ollama => run_openai_loop(
-            &client,
-            &config,
-            permissions,
-            &workspace,
-            &system_prompt,
-            &history,
-            &user_input,
-            &tx,
-        ),
-        ProviderKind::Anthropic => run_anthropic_loop(
-            &client,
-            &config,
-            permissions,
-            &workspace,
-            &system_prompt,
-            &history,
-            &user_input,
-            &tx,
-        ),
-        ProviderKind::Gemini => run_gemini_loop(
-            &client,
-            &config,
-            permissions,
-            &workspace,
-            &system_prompt,
-            &history,
-            &user_input,
-            &tx,
-        ),
+    let res = match params.config.kind {
+        ProviderKind::OpenAiCompatible | ProviderKind::Ollama => {
+            run_openai_loop(&client, &params, &tool_ctx)
+        }
+        ProviderKind::Anthropic => run_anthropic_loop(&client, &params, &tool_ctx),
+        ProviderKind::Gemini => run_gemini_loop(&client, &params, &tool_ctx),
     };
 
     let _ = tx.send(AgentEvent::Finished(res));
 }
 
-fn run_tool_with_permission(
-    permissions: PermissionMode,
-    workspace: &str,
-    tool_name: &str,
-    args: &Value,
-    tx: &Sender<AgentEvent>,
-) -> String {
-    if permissions.requires_approval(tool_name) {
-        let args_pretty =
-            serde_json::to_string_pretty(args).unwrap_or_else(|_| args.to_string());
-        let (reply_tx, reply_rx) = mpsc::channel();
-        let _ = tx.send(AgentEvent::Status(format!(
-            "Esperando aprobación para {tool_name}..."
-        )));
-        let _ = tx.send(AgentEvent::ApprovalRequired(ApprovalRequest {
-            tool_name: tool_name.to_string(),
-            arguments: args_pretty,
-            reply_tx,
-        }));
-        let approved = reply_rx.recv().unwrap_or(false);
-        if !approved {
-            return format!("Permiso denegado por el usuario para ejecutar '{tool_name}'.");
+pub fn single_shot_text(
+    config: &ProviderConfig,
+    system_prompt: &str,
+    prompt: &str,
+) -> Result<String, String> {
+    if config.kind != ProviderKind::Ollama && config.api_key.trim().is_empty() {
+        return Err("Falta API key para ejecutar el subagente/tarea.".to_string());
+    }
+    let client = Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|e| format!("HTTP client: {e}"))?;
+    let (api_model, _) = resolve_api_model(&config.model);
+
+    match config.kind {
+        ProviderKind::Gemini => {
+            let url = format!(
+                "{}/models/{}:generateContent?key={}",
+                config.base_url.trim_end_matches('/'),
+                api_model,
+                config.api_key.trim()
+            );
+            let body = json!({
+                "systemInstruction": { "parts": [{ "text": system_prompt }] },
+                "contents": [{ "role": "user", "parts": [{ "text": prompt }] }],
+                "generationConfig": { "temperature": config.temperature }
+            });
+            let resp = client.post(&url).json(&body).send().map_err(|e| e.to_string())?;
+            let status = resp.status();
+            let val: Value = resp.json().map_err(|e| e.to_string())?;
+            if !status.is_success() {
+                return Err(format!("Gemini {status}: {val}"));
+            }
+            let text = val
+                .pointer("/candidates/0/content/parts")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                        .collect::<Vec<_>>()
+                        .join("")
+                })
+                .unwrap_or_default();
+            Ok(text)
+        }
+        ProviderKind::OpenAiCompatible | ProviderKind::Ollama => {
+            let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
+            let body = json!({
+                "model": api_model,
+                "temperature": config.temperature,
+                "messages": [
+                    { "role": "system", "content": system_prompt },
+                    { "role": "user", "content": prompt }
+                ]
+            });
+            let mut req = client.post(&url).json(&body);
+            if !config.api_key.trim().is_empty() {
+                req = req.bearer_auth(config.api_key.trim());
+            }
+            let resp = req.send().map_err(|e| e.to_string())?;
+            let status = resp.status();
+            let val: Value = resp.json().map_err(|e| e.to_string())?;
+            if !status.is_success() {
+                return Err(format!("API {status}: {val}"));
+            }
+            Ok(val
+                .pointer("/choices/0/message/content")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string())
+        }
+        ProviderKind::Anthropic => {
+            let url = format!("{}/messages", config.base_url.trim_end_matches('/'));
+            let body = json!({
+                "model": api_model,
+                "max_tokens": 2048,
+                "temperature": config.temperature,
+                "system": system_prompt,
+                "messages": [{ "role": "user", "content": prompt }]
+            });
+            let resp = client
+                .post(&url)
+                .header("x-api-key", config.api_key.trim())
+                .header("anthropic-version", "2023-06-01")
+                .json(&body)
+                .send()
+                .map_err(|e| e.to_string())?;
+            let status = resp.status();
+            let val: Value = resp.json().map_err(|e| e.to_string())?;
+            if !status.is_success() {
+                return Err(format!("Anthropic {status}: {val}"));
+            }
+            Ok(val
+                .get("content")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                        .collect::<Vec<_>>()
+                        .join("")
+                })
+                .unwrap_or_default())
         }
     }
-
-    let _ = tx.send(AgentEvent::Status(format!("Ejecutando {tool_name}...")));
-    let exec = execute_tool(workspace, tool_name, args);
-    let out = exec.record.output.clone();
-    let _ = tx.send(AgentEvent::ToolExecuted(exec.record));
-    if let Some(art) = exec.artifact {
-        let _ = tx.send(AgentEvent::ArtifactCreated(art));
-    }
-    if let Some(steps) = exec.steps {
-        let _ = tx.send(AgentEvent::StepUpdate(steps));
-    }
-    out
-}
-
-fn try_local_slash_command(
-    permissions: PermissionMode,
-    workspace: &str,
-    input: &str,
-    tx: &Sender<AgentEvent>,
-) -> Option<Result<(), String>> {
-    let trimmed = input.trim();
-    let (tool, args) = if let Some(rest) = trimmed.strip_prefix("/ls") {
-        let p = rest.trim();
-        ("list_dir", json!({ "path": if p.is_empty() { "." } else { p } }))
-    } else if let Some(rest) = trimmed.strip_prefix("/read ") {
-        ("read_file", json!({ "path": rest.trim() }))
-    } else if let Some(rest) = trimmed.strip_prefix("/search ") {
-        ("search_text", json!({ "query": rest.trim(), "path": "." }))
-    } else if let Some(rest) = trimmed.strip_prefix("/run ") {
-        ("run_command", json!({ "command": rest.trim() }))
-    } else {
-        return None;
-    };
-
-    let output = run_tool_with_permission(permissions, workspace, tool, &args, tx);
-    let summary = format!("```text\n{output}\n```");
-    let _ = tx.send(AgentEvent::MessageAdded(ChatMessage::tool(tool, summary)));
-    Some(Ok(()))
 }
 
 fn compute_metrics(
@@ -187,46 +208,44 @@ fn compute_metrics(
 
 fn run_openai_loop(
     client: &Client,
-    config: &ProviderConfig,
-    permissions: PermissionMode,
-    workspace: &str,
-    system_prompt: &str,
-    history: &[ChatMessage],
-    user_input: &str,
-    tx: &Sender<AgentEvent>,
+    params: &AgentTurnParams,
+    tool_ctx: &ToolContext<'_>,
 ) -> Result<(), String> {
-    let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
-    let mut messages = vec![json!({ "role": "system", "content": system_prompt })];
+    let url = format!("{}/chat/completions", params.config.base_url.trim_end_matches('/'));
+    let (api_model, _) = resolve_api_model(&params.config.model);
+    let mut messages = vec![json!({ "role": "system", "content": params.system_prompt })];
 
-    for m in history {
+    for m in &params.history {
         match m.role {
             Role::User => messages.push(json!({ "role": "user", "content": m.content })),
             Role::Assistant => messages.push(json!({ "role": "assistant", "content": m.content })),
             _ => {}
         }
     }
-    messages.push(json!({ "role": "user", "content": user_input }));
+    messages.push(json!({
+        "role": "user",
+        "content": build_openai_user_content(&params.user_input, &params.attachments)
+    }));
 
-    let tools = openai_tool_schemas();
+    let tools = openai_tool_schemas(&params.mcp_tools);
 
-    for round in 0..config.max_tool_rounds.max(1) {
-        let _ = tx.send(AgentEvent::Status(format!(
-            "Consultando {} (paso {})...",
-            config.model,
+    for round in 0..params.config.max_tool_rounds.max(1) {
+        let _ = params.tx.send(AgentEvent::Status(format!(
+            "Consultando {api_model} (paso {})...",
             round + 1
         )));
 
         let body = json!({
-            "model": config.model,
-            "temperature": config.temperature,
+            "model": api_model,
+            "temperature": params.config.temperature,
             "messages": messages,
             "tools": tools,
             "tool_choice": "auto"
         });
 
         let mut req = client.post(&url).json(&body);
-        if !config.api_key.trim().is_empty() {
-            req = req.bearer_auth(config.api_key.trim());
+        if !params.config.api_key.trim().is_empty() {
+            req = req.bearer_auth(params.config.api_key.trim());
         }
 
         let start = Instant::now();
@@ -260,25 +279,24 @@ fn run_openai_loop(
         if let Some(content) = msg.get("content").and_then(|c| c.as_str()) {
             if !content.trim().is_empty() {
                 text_chars = content.len();
-                let _ = tx.send(AgentEvent::MessageAdded(ChatMessage::new(
-                    Role::Assistant,
-                    content,
-                )));
+                let _ = params
+                    .tx
+                    .send(AgentEvent::MessageAdded(ChatMessage::new(Role::Assistant, content)));
             }
         }
 
-        let effective_out = if out_toks > 0 { out_toks } else { (text_chars / 4) as u64 };
-        let effective_prompt = if prompt_toks > 0 {
+        let eff_out = if out_toks > 0 { out_toks } else { (text_chars / 4) as u64 };
+        let eff_prompt = if prompt_toks > 0 {
             prompt_toks
         } else {
-            ((system_prompt.len() + user_input.len()) / 4) as u64
+            ((params.system_prompt.len() + params.user_input.len()) / 4) as u64
         };
-        let _ = tx.send(AgentEvent::MetricsUpdate(compute_metrics(
-            &config.model,
+        let _ = params.tx.send(AgentEvent::MetricsUpdate(compute_metrics(
+            &params.config.model,
             elapsed,
-            effective_prompt,
+            eff_prompt,
             cached_toks,
-            effective_out,
+            eff_out,
         )));
 
         let tool_calls = msg
@@ -288,7 +306,6 @@ fn run_openai_loop(
             .unwrap_or_default();
 
         messages.push(msg);
-
         if tool_calls.is_empty() {
             return Ok(());
         }
@@ -305,8 +322,7 @@ fn run_openai_loop(
                 .unwrap_or("{}");
             let args_val: Value = serde_json::from_str(args_raw).unwrap_or_else(|_| json!({}));
 
-            let tool_out = run_tool_with_permission(permissions, workspace, fn_name, &args_val, tx);
-
+            let tool_out = dispatch_tool_safely(tool_ctx, &params.hooks, fn_name, &args_val);
             messages.push(json!({
                 "role": "tool",
                 "tool_call_id": call_id,
@@ -320,39 +336,37 @@ fn run_openai_loop(
 
 fn run_anthropic_loop(
     client: &Client,
-    config: &ProviderConfig,
-    permissions: PermissionMode,
-    workspace: &str,
-    system_prompt: &str,
-    history: &[ChatMessage],
-    user_input: &str,
-    tx: &Sender<AgentEvent>,
+    params: &AgentTurnParams,
+    tool_ctx: &ToolContext<'_>,
 ) -> Result<(), String> {
-    let url = format!("{}/messages", config.base_url.trim_end_matches('/'));
+    let url = format!("{}/messages", params.config.base_url.trim_end_matches('/'));
+    let (api_model, _) = resolve_api_model(&params.config.model);
     let mut messages = Vec::new();
-    for m in history {
+    for m in &params.history {
         match m.role {
             Role::User => messages.push(json!({ "role": "user", "content": m.content })),
             Role::Assistant => messages.push(json!({ "role": "assistant", "content": m.content })),
             _ => {}
         }
     }
-    messages.push(json!({ "role": "user", "content": user_input }));
+    messages.push(json!({
+        "role": "user",
+        "content": build_anthropic_user_content(&params.user_input, &params.attachments)
+    }));
 
-    let tools = anthropic_tool_schemas();
+    let tools = anthropic_tool_schemas(&params.mcp_tools);
 
-    for round in 0..config.max_tool_rounds.max(1) {
-        let _ = tx.send(AgentEvent::Status(format!(
-            "Consultando Claude ({}, paso {})...",
-            config.model,
+    for round in 0..params.config.max_tool_rounds.max(1) {
+        let _ = params.tx.send(AgentEvent::Status(format!(
+            "Consultando Claude ({api_model}, paso {})...",
             round + 1
         )));
 
         let body = json!({
-            "model": config.model,
+            "model": api_model,
             "max_tokens": 4096,
-            "temperature": config.temperature,
-            "system": system_prompt,
+            "temperature": params.config.temperature,
+            "system": params.system_prompt,
             "messages": messages,
             "tools": tools
         });
@@ -360,7 +374,7 @@ fn run_anthropic_loop(
         let start = Instant::now();
         let resp = client
             .post(&url)
-            .header("x-api-key", config.api_key.trim())
+            .header("x-api-key", params.config.api_key.trim())
             .header("anthropic-version", "2023-06-01")
             .json(&body)
             .send()
@@ -382,8 +396,8 @@ fn run_anthropic_loop(
             .and_then(|v| v.as_u64())
             .unwrap_or(0);
         let out_toks = val.pointer("/usage/output_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
-        let _ = tx.send(AgentEvent::MetricsUpdate(compute_metrics(
-            &config.model,
+        let _ = params.tx.send(AgentEvent::MetricsUpdate(compute_metrics(
+            &params.config.model,
             elapsed,
             prompt_toks,
             cached_toks,
@@ -402,10 +416,9 @@ fn run_anthropic_loop(
                 "text" => {
                     if let Some(txt) = block.get("text").and_then(|t| t.as_str()) {
                         if !txt.trim().is_empty() {
-                            let _ = tx.send(AgentEvent::MessageAdded(ChatMessage::new(
-                                Role::Assistant,
-                                txt,
-                            )));
+                            let _ = params
+                                .tx
+                                .send(AgentEvent::MessageAdded(ChatMessage::new(Role::Assistant, txt)));
                         }
                     }
                 }
@@ -414,9 +427,7 @@ fn run_anthropic_loop(
                     let name = block.get("name").and_then(|v| v.as_str()).unwrap_or("");
                     let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
 
-                    let tool_out =
-                        run_tool_with_permission(permissions, workspace, name, &input, tx);
-
+                    let tool_out = dispatch_tool_safely(tool_ctx, &params.hooks, name, &input);
                     tool_results.push(json!({
                         "type": "tool_result",
                         "tool_use_id": id,
@@ -439,23 +450,12 @@ fn run_anthropic_loop(
 
 fn run_gemini_loop(
     client: &Client,
-    config: &ProviderConfig,
-    permissions: PermissionMode,
-    workspace: &str,
-    system_prompt: &str,
-    history: &[ChatMessage],
-    user_input: &str,
-    tx: &Sender<AgentEvent>,
+    params: &AgentTurnParams,
+    tool_ctx: &ToolContext<'_>,
 ) -> Result<(), String> {
-    let url = format!(
-        "{}/models/{}:generateContent?key={}",
-        config.base_url.trim_end_matches('/'),
-        config.model,
-        config.api_key.trim()
-    );
-
+    let (primary_model, executor_model) = resolve_api_model(&params.config.model);
     let mut contents = Vec::new();
-    for m in history {
+    for m in &params.history {
         match m.role {
             Role::User => contents.push(json!({
                 "role": "user",
@@ -470,100 +470,107 @@ fn run_gemini_loop(
     }
     contents.push(json!({
         "role": "user",
-        "parts": [{ "text": user_input }]
+        "parts": build_gemini_user_parts(&params.user_input, &params.attachments)
     }));
 
-    let tools = gemini_tool_schemas();
+    let tools = gemini_tool_schemas(&params.mcp_tools);
 
-    for round in 0..config.max_tool_rounds.max(1) {
-        let _ = tx.send(AgentEvent::Status(format!(
-            "Consultando Gemini ({}, paso {})...",
-            config.model,
+    for round in 0..params.config.max_tool_rounds.max(1) {
+        // Orchestrator uses planner model on round 0 and fast executor on follow-up tool rounds
+        let active_model = if round == 0 {
+            primary_model
+        } else {
+            executor_model.unwrap_or(primary_model)
+        };
+
+        let _ = params.tx.send(AgentEvent::Status(format!(
+            "Consultando {active_model} (paso {})...",
             round + 1
         )));
 
-        let supports_thinking = config.model.starts_with("gemini-4")
-            || config.model == "gemini-helium"
-            || config.model.contains("flash-lite");
+        let supports_thinking = active_model.starts_with("gemini-4")
+            || active_model == "gemini-helium"
+            || active_model.contains("flash-lite");
 
         let generation_config = if supports_thinking {
             json!({
-                "temperature": config.temperature,
+                "temperature": params.config.temperature,
                 "thinkingConfig": {
-                    "thinkingLevel": config.thinking_level.api_value()
+                    "thinkingLevel": params.config.thinking_level.api_value()
                 }
             })
         } else {
-            json!({ "temperature": config.temperature })
+            json!({ "temperature": params.config.temperature })
         };
 
         let body = json!({
-            "systemInstruction": { "parts": [{ "text": system_prompt }] },
+            "systemInstruction": { "parts": [{ "text": params.system_prompt }] },
             "contents": contents,
             "tools": tools,
             "generationConfig": generation_config
         });
 
         let start = Instant::now();
-        let resp = client
-            .post(&url)
-            .json(&body)
-            .send()
-            .map_err(|e| format!("Network error: {e}"))?;
-
-        let status = resp.status();
-        let val: Value = resp
-            .json()
-            .map_err(|e| format!("Invalid JSON response ({status}): {e}"))?;
+        let (parts, prompt_toks, cached_toks, total_out_toks) = if params.config.streaming {
+            let stream_url = format!(
+                "{}/models/{}:streamGenerateContent?alt=sse&key={}",
+                params.config.base_url.trim_end_matches('/'),
+                active_model,
+                params.config.api_key.trim()
+            );
+            gemini_stream_request(client, &stream_url, &body, &params.tx)?
+        } else {
+            let url = format!(
+                "{}/models/{}:generateContent?key={}",
+                params.config.base_url.trim_end_matches('/'),
+                active_model,
+                params.config.api_key.trim()
+            );
+            let resp = client
+                .post(&url)
+                .json(&body)
+                .send()
+                .map_err(|e| format!("Network error: {e}"))?;
+            let status = resp.status();
+            let val: Value = resp
+                .json()
+                .map_err(|e| format!("Invalid JSON response ({status}): {e}"))?;
+            if !status.is_success() {
+                return Err(format!("Gemini API error ({status}): {val}"));
+            }
+            let p_parts = val
+                .pointer("/candidates/0/content/parts")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let pt = val.pointer("/usageMetadata/promptTokenCount").and_then(|v| v.as_u64()).unwrap_or(0);
+            let ct = val.pointer("/usageMetadata/cachedContentTokenCount").and_then(|v| v.as_u64()).unwrap_or(0);
+            let ot = val.pointer("/usageMetadata/candidatesTokenCount").and_then(|v| v.as_u64()).unwrap_or(0)
+                + val.pointer("/usageMetadata/thoughtsTokenCount").and_then(|v| v.as_u64()).unwrap_or(0);
+            for part in &p_parts {
+                if let Some(txt) = part.get("text").and_then(|t| t.as_str()) {
+                    if !txt.trim().is_empty() {
+                        let _ = params
+                            .tx
+                            .send(AgentEvent::MessageAdded(ChatMessage::new(Role::Assistant, txt)));
+                    }
+                }
+            }
+            (p_parts, pt, ct, ot)
+        };
         let elapsed = start.elapsed().as_secs_f32();
-
-        if !status.is_success() {
-            return Err(format!("Gemini API error ({status}): {val}"));
-        }
-
-        let prompt_toks = val
-            .pointer("/usageMetadata/promptTokenCount")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let cached_toks = val
-            .pointer("/usageMetadata/cachedContentTokenCount")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let candidates_toks = val
-            .pointer("/usageMetadata/candidatesTokenCount")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let thoughts_toks = val
-            .pointer("/usageMetadata/thoughtsTokenCount")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let total_out_toks = candidates_toks + thoughts_toks;
-
-        let parts = val
-            .pointer("/candidates/0/content/parts")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
 
         let mut text_chars = 0usize;
         let mut fn_responses = Vec::new();
         for part in &parts {
             if let Some(txt) = part.get("text").and_then(|t| t.as_str()) {
-                if !txt.trim().is_empty() {
-                    text_chars += txt.len();
-                    let _ = tx.send(AgentEvent::MessageAdded(ChatMessage::new(
-                        Role::Assistant,
-                        txt,
-                    )));
-                }
+                text_chars += txt.len();
             }
             if let Some(fc) = part.get("functionCall") {
                 let name = fc.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
 
-                let tool_out =
-                    run_tool_with_permission(permissions, workspace, name, &args, tx);
-
+                let tool_out = dispatch_tool_safely(tool_ctx, &params.hooks, name, &args);
                 fn_responses.push(json!({
                     "functionResponse": {
                         "name": name,
@@ -578,8 +585,8 @@ fn run_gemini_loop(
         } else {
             (text_chars / 4) as u64
         };
-        let _ = tx.send(AgentEvent::MetricsUpdate(compute_metrics(
-            &config.model,
+        let _ = params.tx.send(AgentEvent::MetricsUpdate(compute_metrics(
+            &params.config.model,
             elapsed,
             prompt_toks,
             cached_toks,
@@ -594,6 +601,143 @@ fn run_gemini_loop(
     }
 
     Err("Se alcanzó el límite máximo de iteraciones de herramientas.".to_string())
+}
+
+fn gemini_stream_request(
+    client: &Client,
+    url: &str,
+    body: &Value,
+    tx: &std::sync::mpsc::Sender<AgentEvent>,
+) -> Result<(Vec<Value>, u64, u64, u64), String> {
+    let resp = client
+        .post(url)
+        .json(body)
+        .send()
+        .map_err(|e| format!("Network error: {e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let err_body = resp.text().unwrap_or_default();
+        return Err(format!("Gemini API error ({status}): {err_body}"));
+    }
+
+    let mut started = false;
+    let mut all_parts = Vec::new();
+    let mut prompt_toks = 0u64;
+    let mut cached_toks = 0u64;
+    let mut out_toks = 0u64;
+
+    let reader = BufReader::new(resp);
+    for line in reader.lines().map_while(Result::ok) {
+        let Some(data) = line.strip_prefix("data:") else {
+            continue;
+        };
+        let payload = data.trim();
+        if payload.is_empty() || payload == "[DONE]" {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(payload) else {
+            continue;
+        };
+
+        if let Some(u) = val.get("usageMetadata") {
+            prompt_toks = u.get("promptTokenCount").and_then(|v| v.as_u64()).unwrap_or(prompt_toks);
+            cached_toks = u
+                .get("cachedContentTokenCount")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(cached_toks);
+            let ct = u.get("candidatesTokenCount").and_then(|v| v.as_u64()).unwrap_or(0);
+            let tt = u.get("thoughtsTokenCount").and_then(|v| v.as_u64()).unwrap_or(0);
+            if ct + tt > 0 {
+                out_toks = ct + tt;
+            }
+        }
+
+        if let Some(parts) = val
+            .pointer("/candidates/0/content/parts")
+            .and_then(|v| v.as_array())
+        {
+            for part in parts {
+                if let Some(txt) = part.get("text").and_then(|t| t.as_str()) {
+                    if !txt.is_empty() {
+                        if !started {
+                            started = true;
+                            let _ = tx.send(AgentEvent::StreamStart);
+                        }
+                        let _ = tx.send(AgentEvent::StreamDelta(txt.to_string()));
+                    }
+                }
+                all_parts.push(part.clone());
+            }
+        }
+    }
+
+    if started {
+        let _ = tx.send(AgentEvent::StreamEnd);
+    }
+
+    Ok((all_parts, prompt_toks, cached_toks, out_toks))
+}
+
+fn build_gemini_user_parts(text: &str, attachments: &[Attachment]) -> Vec<Value> {
+    let mut parts = vec![json!({ "text": text })];
+    for a in attachments {
+        if a.is_image && !a.data_base64.is_empty() {
+            parts.push(json!({
+                "inlineData": {
+                    "mimeType": a.mime_type,
+                    "data": a.data_base64
+                }
+            }));
+        } else if !a.data_base64.is_empty() && a.size_bytes <= 128_000 {
+            if let Ok(bytes) = base64::Engine::decode(
+                &base64::engine::general_purpose::STANDARD,
+                &a.data_base64,
+            ) {
+                if let Ok(txt) = String::from_utf8(bytes) {
+                    parts.push(json!({
+                        "text": format!("\n[Adjunto: {}]\n```\n{txt}\n```", a.name)
+                    }));
+                }
+            }
+        }
+    }
+    parts
+}
+
+fn build_openai_user_content(text: &str, attachments: &[Attachment]) -> Value {
+    if attachments.is_empty() {
+        return Value::String(text.to_string());
+    }
+    let mut parts = vec![json!({ "type": "text", "text": text })];
+    for a in attachments {
+        if a.is_image && !a.data_base64.is_empty() {
+            parts.push(json!({
+                "type": "image_url",
+                "image_url": { "url": format!("data:{};base64,{}", a.mime_type, a.data_base64) }
+            }));
+        }
+    }
+    Value::Array(parts)
+}
+
+fn build_anthropic_user_content(text: &str, attachments: &[Attachment]) -> Value {
+    if attachments.is_empty() {
+        return Value::String(text.to_string());
+    }
+    let mut blocks = vec![json!({ "type": "text", "text": text })];
+    for a in attachments {
+        if a.is_image && !a.data_base64.is_empty() {
+            blocks.push(json!({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": a.mime_type,
+                    "data": a.data_base64
+                }
+            }));
+        }
+    }
+    Value::Array(blocks)
 }
 
 pub fn fetch_available_models(config: &ProviderConfig) -> Result<Vec<String>, String> {

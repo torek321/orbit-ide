@@ -1,0 +1,46 @@
+feature,area,priority,original,clone,notes
+Left sidebar navigation (New/Projects/Tasks/Plugins/Settings),ui-shell,must,yes,yes,Phase 1 implemented in src/ui/sidebar.rs
+Persistent conversation history with search rename delete,ui-shell,must,yes,yes,Phase 1 implemented in src/ui/sidebar.rs
+Multiple projects/workspaces management,projects,must,yes,yes,Phase 1+5 implemented with per-project overrides
+Centered chat canvas with clean max width,ui-shell,must,yes,yes,Phase 1 configurable conversation width
+Rich native Markdown rendering (headings/lists/checkboxes/code/tables/alerts/links),chat-canvas,must,yes,yes,Phase 1 implemented in src/ui/markdown.rs
+Code block copy button in chat,chat-canvas,should,yes,yes,Phase 1 implemented via egui clipboard
+Auxiliary right pane (Editor/Diff Terminal Tools),aux-pane,must,yes,yes,Phase 1 preserved and modularized
+Auxiliary tabs: Subagentes Tareas Artefactos Archivos modificados,aux-pane,must,yes,yes,Phase 1+4 live state tabs
+4 themes (Oscuro Claro Sistema Clasico) + WCAG contrast,design,must,yes,yes,Phase 1 tokens in src/ui/theme.rs
+Vector icons in src/icons.rs (zero missing glyphs),design,must,yes,yes,Preserved and expanded vector painter icons
+Keyboard navigation shortcuts (Ctrl+Enter Esc Ctrl+N/B Ctrl+K),a11y,should,yes,partial,Ctrl+N/B/Enter/Esc wired; Ctrl+K command palette pending
+Slash commands menu with autocomplete & descriptions,input,must,yes,yes,Phase 2 /plan /goal /schedule /learn /teamwork /replica + local cmds
+@ Mentions autocomplete (files/dirs/sessions/terminals/rules/MCP),input,must,yes,yes,Phase 2 implemented in src/mentions.rs
+Drag-and-drop files and clipboard image paste,input,should,yes,yes,Phase 2 native egui dropped_files + arboard image paste
+Multimodal attachments sent to Gemini/OpenAI/Anthropic,providers,should,yes,yes,Phase 2 inline base64 parts
+Skills SKILL.md loader with full YAML frontmatter & precedence,customizations,must,yes,yes,Phase 3 workspace > global > built-in templates
+Skills activate/deactivate toggle & built-in templates,customizations,must,yes,yes,Phase 3 managed in Plugins view
+Rules discovery (GEMINI.md/AGENTS.md/.agents/rules) w/ 24KB cap & dedup,customizations,must,yes,yes,Phase 3 implemented in src/customizations/rules.rs
+Hooks engine (hooks.json lifecycle events & matcher),customizations,should,yes,partial,PreToolUse/PostToolUse executed in agent_loop.rs; SessionStart/PreInvocation/Stop parsed and counted
+Legacy workflow to SKILL.md migrator (.md.bak backup),customizations,should,yes,yes,Phase 3 idempotent Rust migrator
+Plugins view (Installed: Plugins Skills&Rules CustomAgents MCP),customizations,must,yes,yes,Phase 3 src/ui/plugins.rs
+Custom Agents loader/editor,customizations,should,yes,yes,Phase 3 JSON/MD agent profiles
+MCP Client (mcp_config.json stdio + Streamable HTTP),mcp,must,yes,yes,Phase 3 initialize/tools-list/tools-call/resources-list
+MCP tools injected into live agent loop,mcp,must,yes,yes,Phase 3 routed via agent/loop.rs
+Native tools (list_dir read_file write_file replace_file_content search_text),agent,must,yes,yes,Phase 4 with unified diff tracking
+Async background run_command + manage_task (list/status/kill/send_input),agent,must,yes,yes,Phase 4 src/agent/tasks.rs
+update_steps live checklist,agent,must,yes,yes,Phase 4 preserved and expanded
+ask_question interactive modal,agent,must,yes,yes,Phase 4 blocks agent thread cleanly via channel
+Concurrent subagents (invoke_subagent send_message manage_subagents),agent,must,yes,yes,Phase 4 Rust threads & channels
+Artifacts saving listing and preview (.md/plans/diffs),agent,must,yes,yes,Phase 4 persisted per session
+Real streaming SSE responses (Gemini/OpenAI/Anthropic),providers,must,yes,partial,Gemini uses real alt=sse streaming; OpenAI/Anthropic use unary JSON + usage telemetry
+Telemetry bar (tok/s cache% context ring model pill thinking_level),providers,must,yes,yes,Preserved and fed by live stream/usage
+Model selector popover with Gemini 4 catalog & Orchestrator,providers,must,yes,yes,Includes Neon Carbon Helium Hydrogen Orchestrator
+One-off and 5-field cron scheduler with timezone,scheduler,must,yes,yes,Phase 5 pure-Rust parser & background runner
+Scheduled tasks UI (active/paused/completed/error run-now),scheduler,must,yes,yes,Phase 5 src/ui/scheduler.rs
+Tool Execution Policy (AskReview Default Sandbox Turbo),security,must,yes,yes,Phase 5 global + project override
+Non-Workspace File Access & Internet Access Policy,security,must,yes,yes,Phase 5 enforced in tools & HTTP guards
+Command Allowlist / Denylist & Permission Grants,security,must,yes,yes,Phase 5 allow-always-in-project supported
+Multiplatform Rust command sandbox (cwd/env/deny/timeout),security,must,yes,yes,Phase 5 src/security/sandbox.rs
+Inline approval banner (Permitir/Rechazar/Permitir siempre en proyecto),security,must,yes,yes,Phase 5 interactive approval modal/banner
+Windows release CI workflow preserved,infra,must,yes,yes,.github/workflows/windows-release.yml untouched
+100% native Rust (no Electron/Node/TS/JS/Python),infra,must,yes,yes,All new code strictly .rs
+Google Account OAuth / Enterprise SSO / Billing,auth,skip,yes,skip,Out of scope: proprietary Google cloud auth and billing
+WebView / embedded Chromium browser automation,browser,skip,yes,skip,Out of scope: forbidden WebView/Electron runtime
+Cloud-hosted remote Linux sandbox VMs,infra,skip,yes,skip,Out of scope: local desktop app only
