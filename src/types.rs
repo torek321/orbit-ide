@@ -996,19 +996,19 @@ pub enum BackgroundKind {
     AnimatedNebula,
     AnimatedSolarSystem,
     AnimatedMeteorShower,
+    AnimatedBlueEarth,
+    AnimatedMonoBlackHole,
 }
 
 impl BackgroundKind {
     pub fn all() -> &'static [Self] {
         &[
             Self::None,
-            Self::AnimatedAurora,
-            Self::AnimatedStarfield,
             Self::AnimatedBlackHole,
-            Self::AnimatedSaturn,
-            Self::AnimatedNebula,
-            Self::AnimatedSolarSystem,
+            Self::AnimatedBlueEarth,
             Self::AnimatedMeteorShower,
+            Self::AnimatedMonoBlackHole,
+            Self::AnimatedNebula,
             Self::AnimatedGradient,
             Self::CustomImage,
         ]
@@ -1017,15 +1017,24 @@ impl BackgroundKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::None => "Ninguno",
-            Self::AnimatedAurora => "Aurora",
-            Self::AnimatedStarfield => "Órbita estelar",
-            Self::AnimatedBlackHole => "Agujero negro",
-            Self::AnimatedSaturn => "Saturno y anillos",
-            Self::AnimatedNebula => "Nebulosa cósmica",
-            Self::AnimatedSolarSystem => "Sistema solar",
-            Self::AnimatedMeteorShower => "Lluvia de meteoros",
+            Self::AnimatedBlackHole => "Horizonte de sucesos",
+            Self::AnimatedBlueEarth | Self::AnimatedAurora | Self::AnimatedSolarSystem => "Tierra azul",
+            Self::AnimatedMeteorShower => "Estrella fugaz",
+            Self::AnimatedMonoBlackHole | Self::AnimatedSaturn | Self::AnimatedStarfield => {
+                "Singularidad monocroma"
+            }
+            Self::AnimatedNebula => "Nebulosa violeta",
             Self::AnimatedGradient => "Gradiente vivo",
             Self::CustomImage => "Imagen / GIF / MP4",
+        }
+    }
+
+    /// Maps legacy preset variants from older configs onto the current 5 default themes.
+    pub fn canonical(self) -> Self {
+        match self {
+            Self::AnimatedAurora | Self::AnimatedSolarSystem => Self::AnimatedBlueEarth,
+            Self::AnimatedSaturn | Self::AnimatedStarfield => Self::AnimatedMonoBlackHole,
+            other => other,
         }
     }
 
@@ -1040,6 +1049,8 @@ impl BackgroundKind {
                 | Self::AnimatedNebula
                 | Self::AnimatedSolarSystem
                 | Self::AnimatedMeteorShower
+                | Self::AnimatedBlueEarth
+                | Self::AnimatedMonoBlackHole
         )
     }
 }

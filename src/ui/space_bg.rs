@@ -12,15 +12,23 @@ const MAX_METEORS: usize = 8;
 /// Embedded HD 16:9 photorealistic default space backgrounds (`1440×810` JPEG).
 /// Sources & public-domain NASA credits live in `assets/backgrounds/CREDITS.md`.
 pub fn preset_jpeg_bytes(kind: BackgroundKind) -> Option<&'static [u8]> {
-    match kind {
-        BackgroundKind::AnimatedBlackHole => Some(include_bytes!("../../assets/backgrounds/black_hole.jpg")),
-        BackgroundKind::AnimatedSaturn => Some(include_bytes!("../../assets/backgrounds/saturn.jpg")),
-        BackgroundKind::AnimatedNebula => Some(include_bytes!("../../assets/backgrounds/nebula.jpg")),
-        BackgroundKind::AnimatedSolarSystem => Some(include_bytes!("../../assets/backgrounds/solar_system.jpg")),
-        BackgroundKind::AnimatedMeteorShower => Some(include_bytes!("../../assets/backgrounds/meteor_shower.jpg")),
-        BackgroundKind::AnimatedAurora => Some(include_bytes!("../../assets/backgrounds/aurora.jpg")),
-        BackgroundKind::AnimatedStarfield => Some(include_bytes!("../../assets/backgrounds/starfield.jpg")),
-        BackgroundKind::None | BackgroundKind::AnimatedGradient | BackgroundKind::CustomImage => None,
+    match kind.canonical() {
+        BackgroundKind::AnimatedBlackHole => {
+            Some(include_bytes!("../../assets/backgrounds/event_horizon.jpg"))
+        }
+        BackgroundKind::AnimatedBlueEarth => {
+            Some(include_bytes!("../../assets/backgrounds/blue_earth.jpg"))
+        }
+        BackgroundKind::AnimatedMeteorShower => {
+            Some(include_bytes!("../../assets/backgrounds/sunset_meteor.jpg"))
+        }
+        BackgroundKind::AnimatedMonoBlackHole => {
+            Some(include_bytes!("../../assets/backgrounds/mono_singularity.jpg"))
+        }
+        BackgroundKind::AnimatedNebula => {
+            Some(include_bytes!("../../assets/backgrounds/violet_nebula.jpg"))
+        }
+        _ => None,
     }
 }
 
@@ -133,43 +141,46 @@ impl InteractiveState {
     /// Triggers a theme-specific interactive visual reaction at `pos`.
     pub fn spawn_click(&mut self, kind: BackgroundKind, pos: Pos2, rect: Rect) {
         let min_dim = rect.width().min(rect.height()).max(300.0);
-        match kind {
+        match kind.canonical() {
             BackgroundKind::None => return,
             BackgroundKind::AnimatedBlackHole => {
-                // Match event horizon center in `assets/backgrounds/black_hole.jpg`
-                let bh = Pos2::new(rect.left() + rect.width() * 0.57, rect.top() + rect.height() * 0.48);
+                // Match event horizon center in `assets/backgrounds/event_horizon.jpg`
+                let bh = Pos2::new(rect.left() + rect.width() * 0.50, rect.top() + rect.height() * 0.46);
                 self.push_wave(ShockWave {
                     center: pos,
                     age: 0.0,
                     life: 1.05,
                     max_radius: min_dim * 0.24,
-                    thickness: 2.8,
-                    rgb: (255, 192, 102),
+                    thickness: 2.4,
+                    rgb: (196, 226, 255),
                     double_ring: true,
                 });
                 for _ in 0..24 {
                     let ang = self.next_rand() * TAU;
-                    let spd = 135.0 + self.next_rand() * 210.0;
+                    let spd = 130.0 + self.next_rand() * 200.0;
                     let to_bh = bh - pos;
-                    let tang_spd = 95.0 + self.next_rand() * 90.0;
+                    let tang_spd = 100.0 + self.next_rand() * 90.0;
                     let tang = if to_bh.length() > 1.0 {
                         Vec2::new(-to_bh.y, to_bh.x).normalized() * tang_spd
                     } else {
                         Vec2::ZERO
                     };
-                    let rgb = if self.next_rand() > 0.35 {
-                        (255, 198, 108)
+                    let tint = self.next_rand();
+                    let rgb = if tint > 0.35 {
+                        (214, 236, 255)
+                    } else if tint > 0.15 {
+                        (142, 194, 255)
                     } else {
-                        (255, 134, 72)
+                        (226, 134, 96)
                     };
                     let life = 1.45 + self.next_rand() * 0.85;
                     let size = 1.5 + self.next_rand() * 1.9;
-                    let star_spike = self.next_rand() > 0.72;
+                    let star_spike = self.next_rand() > 0.68;
                     let dir = Vec2::new(ang.cos(), ang.sin());
                     let start_off = 10.0 + self.next_rand() * 24.0;
                     self.push_particle(SparkParticle {
                         pos: pos + dir * start_off,
-                        vel: dir * spd * 0.75 + tang,
+                        vel: dir * spd * 0.72 + tang,
                         age: 0.0,
                         life,
                         size,
@@ -179,126 +190,30 @@ impl InteractiveState {
                     });
                 }
             }
-            BackgroundKind::AnimatedSaturn => {
+            BackgroundKind::AnimatedBlueEarth => {
+                // Atmospheric turquoise/cobalt orbital pulse around click
                 self.push_wave(ShockWave {
                     center: pos,
                     age: 0.0,
-                    life: 1.15,
-                    max_radius: min_dim * 0.26,
+                    life: 1.2,
+                    max_radius: min_dim * 0.25,
                     thickness: 2.0,
-                    rgb: (146, 196, 255),
+                    rgb: (78, 198, 255),
                     double_ring: true,
                 });
-                for i in 0..22 {
-                    let ang = (i as f32 / 22.0) * TAU + self.next_rand() * 0.3;
-                    let spd = 115.0 + self.next_rand() * 195.0;
+                for i in 0..20 {
+                    let ang = (i as f32 / 20.0) * TAU + self.next_rand() * 0.28;
+                    let spd = 115.0 + self.next_rand() * 185.0;
                     let rgb = if self.next_rand() > 0.45 {
-                        (242, 226, 188)
+                        (76, 212, 245)
                     } else {
-                        (158, 206, 255)
+                        (148, 196, 255)
                     };
-                    let life = 1.15 + self.next_rand() * 0.8;
+                    let life = 1.15 + self.next_rand() * 0.7;
                     let size = 1.4 + self.next_rand() * 1.8;
-                    let star_spike = self.next_rand() > 0.56;
-                    let vel = Vec2::new(ang.cos() * spd * 1.55, ang.sin() * spd * 0.48);
-                    let start_off = 0.08 + self.next_rand() * 0.08;
-                    self.push_particle(SparkParticle {
-                        pos: pos + vel * start_off,
-                        // Flatten vertically to echo Saturn's icy ring plane
-                        vel,
-                        age: 0.0,
-                        life,
-                        size,
-                        rgb,
-                        star_spike,
-                        mode: ParticleMode::Radial,
-                    });
-                }
-            }
-            BackgroundKind::AnimatedNebula => {
-                self.push_wave(ShockWave {
-                    center: pos,
-                    age: 0.0,
-                    life: 1.35,
-                    max_radius: min_dim * 0.28,
-                    thickness: 2.4,
-                    rgb: (255, 186, 118),
-                    double_ring: false,
-                });
-                // Warm amber/blue stellar nursery dust puffs
-                for _ in 0..5 {
-                    let ang = self.next_rand() * TAU;
-                    let spd = 38.0 + self.next_rand() * 64.0;
-                    let rgb = if self.next_rand() > 0.45 {
-                        (255, 168, 92)
-                    } else {
-                        (88, 178, 255)
-                    };
-                    let life = 1.6 + self.next_rand() * 0.6;
-                    let size = 32.0 + self.next_rand() * 38.0;
-                    let dir = Vec2::new(ang.cos(), ang.sin());
-                    self.push_particle(SparkParticle {
-                        pos: pos + dir * 12.0,
-                        vel: dir * spd,
-                        age: 0.0,
-                        life,
-                        size,
-                        rgb,
-                        star_spike: false,
-                        mode: ParticleMode::SoftBokeh,
-                    });
-                }
-                for _ in 0..18 {
-                    let ang = self.next_rand() * TAU;
-                    let spd = 125.0 + self.next_rand() * 215.0;
-                    let rgb = if self.next_rand() > 0.5 {
-                        (255, 232, 182)
-                    } else {
-                        (182, 224, 255)
-                    };
-                    let life = 1.2 + self.next_rand() * 0.7;
-                    let size = 1.6 + self.next_rand() * 1.9;
-                    let star_spike = self.next_rand() > 0.42;
+                    let star_spike = self.next_rand() > 0.60;
                     let dir = Vec2::new(ang.cos(), ang.sin());
                     let off = 12.0 + self.next_rand() * 24.0;
-                    self.push_particle(SparkParticle {
-                        pos: pos + dir * off,
-                        vel: dir * spd,
-                        age: 0.0,
-                        life,
-                        size,
-                        rgb,
-                        star_spike,
-                        mode: ParticleMode::Radial,
-                    });
-                }
-            }
-            BackgroundKind::AnimatedSolarSystem => {
-                self.push_wave(ShockWave {
-                    center: pos,
-                    age: 0.0,
-                    life: 1.15,
-                    max_radius: min_dim * 0.25,
-                    thickness: 2.2,
-                    rgb: (255, 198, 96),
-                    double_ring: true,
-                });
-                for _ in 0..20 {
-                    let ang = self.next_rand() * TAU;
-                    let spd = 135.0 + self.next_rand() * 220.0;
-                    let tint_r = self.next_rand();
-                    let rgb = if tint_r < 0.45 {
-                        (255, 188, 78)
-                    } else if tint_r < 0.75 {
-                        (126, 208, 255)
-                    } else {
-                        (255, 240, 196)
-                    };
-                    let life = 1.0 + self.next_rand() * 0.65;
-                    let size = 1.5 + self.next_rand() * 1.9;
-                    let star_spike = self.next_rand() > 0.62;
-                    let dir = Vec2::new(ang.cos(), ang.sin());
-                    let off = 10.0 + self.next_rand() * 22.0;
                     self.push_particle(SparkParticle {
                         pos: pos + dir * off,
                         vel: dir * spd,
@@ -315,11 +230,11 @@ impl InteractiveState {
                 // Launch a vivid shooting fireball racing diagonally right through the clicked spot
                 let start = Pos2::new(pos.x + rect.width() * 0.34, pos.y - rect.height() * 0.24);
                 let tint = if self.next_rand() > 0.45 {
-                    (190, 232, 255)
+                    (255, 224, 178)
                 } else {
-                    (255, 224, 162)
+                    (218, 210, 255)
                 };
-                let tail_len = 155.0 + self.next_rand() * 70.0;
+                let tail_len = 165.0 + self.next_rand() * 75.0;
                 if self.meteors.len() >= MAX_METEORS {
                     self.meteors.remove(0);
                 }
@@ -333,65 +248,92 @@ impl InteractiveState {
                     burst_done: false,
                 });
             }
-            BackgroundKind::AnimatedAurora => {
-                self.push_wave(ShockWave {
-                    center: pos,
-                    age: 0.0,
-                    life: 1.25,
-                    max_radius: min_dim * 0.26,
-                    thickness: 2.2,
-                    rgb: (72, 242, 178),
-                    double_ring: true,
-                });
-                for _ in 0..20 {
-                    let spread_x = (self.next_rand() - 0.5) * 260.0;
-                    let up_y = -(95.0 + self.next_rand() * 195.0);
-                    let rgb = if self.next_rand() > 0.35 {
-                        (62, 244, 178)
-                    } else {
-                        (182, 128, 255)
-                    };
-                    let life = 1.3 + self.next_rand() * 0.75;
-                    let size = 1.6 + self.next_rand() * 2.0;
-                    let star_spike = self.next_rand() > 0.65;
-                    let ox = (self.next_rand() - 0.5) * 32.0;
-                    let oy = -self.next_rand() * 18.0;
-                    self.push_particle(SparkParticle {
-                        pos: pos + Vec2::new(ox, oy),
-                        vel: Vec2::new(spread_x, up_y),
-                        age: 0.0,
-                        life,
-                        size,
-                        rgb,
-                        star_spike,
-                        mode: ParticleMode::UpwardFloat,
-                    });
-                }
-            }
-            BackgroundKind::AnimatedStarfield => {
-                // Gravitational Einstein lensing ring + crisp JWST 6-point bursts
+            BackgroundKind::AnimatedMonoBlackHole => {
+                // Stark monochrome B&W lensing wave + silver debris curving toward the singularity
+                let bh = Pos2::new(rect.left() + rect.width() * 0.56, rect.top() + rect.height() * 0.48);
                 self.push_wave(ShockWave {
                     center: pos,
                     age: 0.0,
                     life: 1.1,
-                    max_radius: min_dim * 0.22,
-                    thickness: 1.8,
-                    rgb: (132, 212, 255),
+                    max_radius: min_dim * 0.25,
+                    thickness: 2.2,
+                    rgb: (238, 240, 245),
                     double_ring: true,
                 });
-                for _ in 0..22 {
+                for _ in 0..24 {
                     let ang = self.next_rand() * TAU;
-                    let spd = 140.0 + self.next_rand() * 235.0;
-                    let rgb = if self.next_rand() > 0.5 {
-                        (168, 224, 255)
+                    let spd = 125.0 + self.next_rand() * 205.0;
+                    let to_bh = bh - pos;
+                    let tang_spd = 95.0 + self.next_rand() * 90.0;
+                    let tang = if to_bh.length() > 1.0 {
+                        Vec2::new(-to_bh.y, to_bh.x).normalized() * tang_spd
                     } else {
-                        (255, 228, 194)
+                        Vec2::ZERO
                     };
-                    let life = 0.95 + self.next_rand() * 0.65;
-                    let size = 1.5 + self.next_rand() * 1.8;
-                    let star_spike = self.next_rand() > 0.40;
+                    let shade = (195.0 + self.next_rand() * 60.0) as u8;
+                    let life = 1.4 + self.next_rand() * 0.8;
+                    let size = 1.4 + self.next_rand() * 1.9;
+                    let star_spike = self.next_rand() > 0.68;
                     let dir = Vec2::new(ang.cos(), ang.sin());
-                    let off = 14.0 + self.next_rand() * 28.0;
+                    let start_off = 10.0 + self.next_rand() * 24.0;
+                    self.push_particle(SparkParticle {
+                        pos: pos + dir * start_off,
+                        vel: dir * spd * 0.72 + tang,
+                        age: 0.0,
+                        life,
+                        size,
+                        rgb: (shade, shade, shade),
+                        star_spike,
+                        mode: ParticleMode::GravityPull { attractor: bh },
+                    });
+                }
+            }
+            BackgroundKind::AnimatedNebula => {
+                // Violet/magenta & electric-blue stellar nursery bloom
+                self.push_wave(ShockWave {
+                    center: pos,
+                    age: 0.0,
+                    life: 1.35,
+                    max_radius: min_dim * 0.28,
+                    thickness: 2.4,
+                    rgb: (196, 128, 255),
+                    double_ring: true,
+                });
+                for _ in 0..5 {
+                    let ang = self.next_rand() * TAU;
+                    let spd = 36.0 + self.next_rand() * 62.0;
+                    let rgb = if self.next_rand() > 0.45 {
+                        (212, 88, 218)
+                    } else {
+                        (78, 168, 255)
+                    };
+                    let life = 1.6 + self.next_rand() * 0.6;
+                    let size = 30.0 + self.next_rand() * 38.0;
+                    let dir = Vec2::new(ang.cos(), ang.sin());
+                    self.push_particle(SparkParticle {
+                        pos: pos + dir * 12.0,
+                        vel: dir * spd,
+                        age: 0.0,
+                        life,
+                        size,
+                        rgb,
+                        star_spike: false,
+                        mode: ParticleMode::SoftBokeh,
+                    });
+                }
+                for _ in 0..18 {
+                    let ang = self.next_rand() * TAU;
+                    let spd = 125.0 + self.next_rand() * 215.0;
+                    let rgb = if self.next_rand() > 0.48 {
+                        (242, 198, 255)
+                    } else {
+                        (142, 208, 255)
+                    };
+                    let life = 1.2 + self.next_rand() * 0.7;
+                    let size = 1.5 + self.next_rand() * 1.9;
+                    let star_spike = self.next_rand() > 0.42;
+                    let dir = Vec2::new(ang.cos(), ang.sin());
+                    let off = 12.0 + self.next_rand() * 24.0;
                     self.push_particle(SparkParticle {
                         pos: pos + dir * off,
                         vel: dir * spd,
@@ -404,7 +346,8 @@ impl InteractiveState {
                     });
                 }
             }
-            BackgroundKind::AnimatedGradient | BackgroundKind::CustomImage => {
+            _ => {
+                // AnimatedGradient, CustomImage (plus unreachable legacy variants after canonical())
                 self.push_wave(ShockWave {
                     center: pos,
                     age: 0.0,
@@ -678,168 +621,121 @@ pub fn paint_ambient_layer(
     t: f32,
     mouse_norm: Vec2,
 ) {
-    match kind {
+    match kind.canonical() {
         BackgroundKind::AnimatedBlackHole => {
-            paint_ambient_twinkles(painter, rect, t, 46, 100);
+            paint_ambient_twinkles(painter, rect, t, 28, 100);
+            // Match centered icy white/blue event horizon in `event_horizon.jpg`
             let bh = Pos2::new(
-                rect.left() + rect.width() * (0.57 - mouse_norm.x * 0.012),
-                rect.top() + rect.height() * (0.48 - mouse_norm.y * 0.012),
+                rect.left() + rect.width() * (0.50 - mouse_norm.x * 0.012),
+                rect.top() + rect.height() * (0.46 - mouse_norm.y * 0.012),
             );
-            let r = rect.width().min(rect.height()) * 0.21;
-            let tilt = -0.24_f32;
-            let (st, ct) = tilt.sin_cos();
-            // Subtle breathing glow around accretion ring
-            let pulse = 0.8 + 0.2 * (t * 1.1).sin();
-            crate::ui::background::paint_soft_glow_orb(painter, bh, r * 1.65 * pulse, (255, 168, 72), 7.5);
-            // Orbiting incandescent plasma motes along the tilted accretion plane
+            let r = rect.width().min(rect.height()) * 0.22;
+            let pulse = 0.85 + 0.15 * (t * 1.1).sin();
+            crate::ui::background::paint_soft_glow_orb(
+                painter,
+                bh,
+                r * 1.75 * pulse,
+                (176, 214, 255),
+                5.5,
+            );
+            // Orbiting icy-white plasma filaments along horizontal accretion plane
             for i in 0..22u32 {
-                let spd = 0.34 + star_hash(i * 17) * 0.42;
+                let spd = 0.36 + star_hash(i * 17) * 0.42;
                 let ang = t * spd + star_hash(i * 23) * TAU;
-                let rad = r * (0.88 + star_hash(i * 37) * 1.25);
-                let lx = rad * ang.cos();
-                let ly = rad * 0.24 * ang.sin();
-                let pos = Pos2::new(bh.x + lx * ct - ly * st, bh.y + lx * st + ly * ct);
-                let a = (60.0 + 130.0 * (0.5 + 0.5 * (-ang.cos()))) as u8;
+                let rad = r * (0.95 + star_hash(i * 37) * 1.35);
+                let pos = Pos2::new(bh.x + rad * ang.cos(), bh.y + rad * 0.14 * ang.sin());
+                let a = (55.0 + 125.0 * (0.5 + 0.5 * (-ang.cos()))) as u8;
                 painter.circle_filled(
                     pos,
-                    1.2 + star_hash(i * 43) * 1.5,
-                    Color32::from_rgba_unmultiplied(255, 214, 146, a),
+                    1.1 + star_hash(i * 43) * 1.4,
+                    Color32::from_rgba_unmultiplied(220, 238, 255, a),
                 );
             }
         }
-        BackgroundKind::AnimatedSaturn => {
-            paint_ambient_twinkles(painter, rect, t, 42, 200);
+        BackgroundKind::AnimatedBlueEarth => {
+            // Subtle cobalt/cyan cosmic sparkles drifting softly around Blue Marble
+            paint_ambient_twinkles(painter, rect, t, 54, 200);
             let c = Pos2::new(
                 rect.left() + rect.width() * (0.50 - mouse_norm.x * 0.012),
                 rect.top() + rect.height() * (0.50 - mouse_norm.y * 0.012),
             );
-            let r = rect.width().min(rect.height()) * 0.22;
-            // Subtle icy sapphire breathing glow along the outer E-ring
+            let r = rect.width().min(rect.height()) * 0.34;
             crate::ui::background::paint_soft_glow_orb(
                 painter,
                 c,
-                r * (2.15 + 0.08 * (t * 0.7).sin()),
-                (118, 162, 245),
-                4.5,
+                r * (1.28 + 0.05 * (t * 0.65).sin()),
+                (64, 152, 255),
+                4.2,
             );
-            // Shimmering ice crystals drifting gently around Saturn's rings
+        }
+        BackgroundKind::AnimatedMeteorShower => {
+            // Soft twinkling stars above twilight clouds + periodic shooting stars
+            let sky_rect = Rect::from_min_max(
+                rect.min,
+                Pos2::new(rect.right(), rect.top() + rect.height() * 0.64),
+            );
+            paint_ambient_twinkles(painter, sky_rect, t, 48, 500);
+            paint_shooting_stars(painter, sky_rect, t);
+        }
+        BackgroundKind::AnimatedMonoBlackHole => {
+            paint_ambient_twinkles(painter, rect, t, 30, 300);
+            // Stark monochrome white flare pulse on right edge + drifting silver debris specks
+            let flare = Pos2::new(
+                rect.left() + rect.width() * (0.86 - mouse_norm.x * 0.012),
+                rect.top() + rect.height() * (0.39 - mouse_norm.y * 0.012),
+            );
+            let pulse = 0.85 + 0.15 * (t * 0.9).sin();
+            crate::ui::background::paint_soft_glow_orb(
+                painter,
+                flare,
+                rect.width().min(rect.height()) * 0.24 * pulse,
+                (235, 238, 245),
+                6.5,
+            );
             for i in 0..20u32 {
-                let ang = t * (0.14 + star_hash(i * 13) * 0.14) + star_hash(i * 29) * TAU;
-                let rx = r * (1.18 + star_hash(i * 41) * 1.25);
-                let ry = rx * 0.26;
-                let pos = Pos2::new(c.x + rx * ang.cos(), c.y + ry * ang.sin());
-                let twinkle = (t * 2.1 + i as f32).sin().abs();
-                let a = (50.0 + 115.0 * twinkle) as u8;
+                let speed = 0.014 + star_hash(i * 17) * 0.022;
+                let u = ((star_hash(i * 29) - t * speed) % 1.0 + 1.0) % 1.0;
+                let v = ((star_hash(i * 41) + (t * 0.08 + i as f32).sin() * 0.02) % 1.0 + 1.0) % 1.0;
+                let pos = Pos2::new(rect.left() + u * rect.width(), rect.top() + v * rect.height());
+                let v_shade = (180.0 + 70.0 * star_hash(i * 53)) as u8;
+                let a = (45.0 + 95.0 * (u * PI).sin()) as u8;
                 painter.circle_filled(
                     pos,
-                    1.0 + star_hash(i * 53) * 1.1,
-                    Color32::from_rgba_unmultiplied(226, 232, 255, a),
+                    1.0 + star_hash(i * 61) * 1.4,
+                    Color32::from_rgba_unmultiplied(v_shade, v_shade, v_shade, a),
                 );
             }
         }
         BackgroundKind::AnimatedNebula => {
-            paint_ambient_twinkles(painter, rect, t, 75, 300);
-            // Gentle breathing dust wisps across the Carina Cliffs
+            paint_ambient_twinkles(painter, rect, t, 76, 400);
+            // Drifting magenta & electric-blue nebula wisps
             let p1 = Pos2::new(
-                rect.left() + rect.width() * (0.30 + 0.05 * (t * 0.19).sin()),
-                rect.top() + rect.height() * (0.58 + 0.04 * (t * 0.15).cos()),
+                rect.left() + rect.width() * (0.34 + 0.05 * (t * 0.19).sin()),
+                rect.top() + rect.height() * (0.42 + 0.04 * (t * 0.15).cos()),
             );
             let p2 = Pos2::new(
-                rect.left() + rect.width() * (0.72 - 0.05 * (t * 0.17).cos()),
-                rect.top() + rect.height() * (0.28 + 0.04 * (t * 0.21).sin()),
+                rect.left() + rect.width() * (0.64 - 0.05 * (t * 0.17).cos()),
+                rect.top() + rect.height() * (0.58 + 0.04 * (t * 0.21).sin()),
             );
             let span = rect.width().max(rect.height());
-            crate::ui::background::paint_soft_glow_orb(painter, p1, span * 0.24, (255, 168, 86), 5.5);
-            crate::ui::background::paint_soft_glow_orb(painter, p2, span * 0.22, (76, 166, 255), 5.0);
-        }
-        BackgroundKind::AnimatedSolarSystem => {
-            paint_ambient_twinkles(painter, rect, t, 42, 400);
-            // Warm pulsing solar corona anchored over the Sun on the lower-left
-            let sun = Pos2::new(
-                rect.left() + rect.width() * (0.04 - mouse_norm.x * 0.01),
-                rect.top() + rect.height() * (0.88 - mouse_norm.y * 0.01),
-            );
-            let pulse = 1.0 + 0.07 * (t * 0.95).sin();
-            crate::ui::background::paint_soft_glow_orb(painter, sun, rect.width() * 0.28 * pulse, (255, 168, 66), 8.0);
-            // Slowly drifting interplanetary sunlit dust motes
-            for i in 0..18u32 {
-                let u = ((star_hash(i * 19) + t * (0.018 + star_hash(i * 31) * 0.02)) % 1.0 + 1.0) % 1.0;
-                let v = (0.85 - u * 0.65 + (star_hash(i * 41) - 0.5) * 0.35).clamp(0.05, 0.95);
-                let pos = Pos2::new(rect.left() + u * rect.width(), rect.top() + v * rect.height());
-                let a = (45.0 + 95.0 * (u * PI).sin()) as u8;
-                painter.circle_filled(pos, 1.2 + star_hash(i * 59) * 1.1, Color32::from_rgba_unmultiplied(255, 232, 182, a));
-            }
-        }
-        BackgroundKind::AnimatedMeteorShower => {
-            paint_ambient_twinkles(painter, rect, t, 64, 500);
-            paint_shooting_stars(painter, rect, t);
-        }
-        BackgroundKind::AnimatedAurora => {
-            paint_ambient_twinkles(painter, rect, t, 32, 600);
-            // Undulating translucent emerald & violet aurora curtains along the upper limb
-            paint_soft_curtain(painter, rect, 0.24, 0.032, 0.085, 1.15, t * 0.38, (52, 238, 166), 34);
-            paint_soft_curtain(painter, rect, 0.21, 0.028, 0.068, 1.45, t * 0.29 + 2.0, (124, 152, 255), 24);
-        }
-        BackgroundKind::AnimatedStarfield => {
-            paint_ambient_twinkles(painter, rect, t, 88, 700);
-            // Faint drifting star-dust motes giving deep-space depth
-            for i in 0..16u32 {
-                let speed = 0.008 + star_hash(i * 11) * 0.012;
-                let u = ((star_hash(i * 23) + t * speed) % 1.0 + 1.0) % 1.0;
-                let v = ((star_hash(i * 37) + (t * 0.06 + i as f32).sin() * 0.015) % 1.0 + 1.0) % 1.0;
-                let pos = Pos2::new(rect.left() + u * rect.width(), rect.top() + v * rect.height());
-                let a = (40.0 + 80.0 * (u * PI).sin()) as u8;
-                painter.circle_filled(pos, 1.1, Color32::from_rgba_unmultiplied(186, 224, 255, a));
-            }
+            crate::ui::background::paint_soft_glow_orb(painter, p1, span * 0.23, (206, 78, 218), 5.5);
+            crate::ui::background::paint_soft_glow_orb(painter, p2, span * 0.22, (74, 152, 255), 5.0);
         }
         BackgroundKind::AnimatedGradient => {
-            // Subtle cursor-following luminous orb
             let cursor = Pos2::new(
                 rect.left() + rect.width() * (0.5 + mouse_norm.x * 0.45),
                 rect.top() + rect.height() * (0.5 + mouse_norm.y * 0.45),
             );
-            crate::ui::background::paint_soft_glow_orb(painter, cursor, rect.width().max(rect.height()) * 0.24, (74, 212, 198), 6.5);
+            crate::ui::background::paint_soft_glow_orb(
+                painter,
+                cursor,
+                rect.width().max(rect.height()) * 0.24,
+                (74, 212, 198),
+                6.5,
+            );
         }
         _ => {}
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_soft_curtain(
-    painter: &egui::Painter,
-    rect: Rect,
-    y_base: f32,
-    amp: f32,
-    half_height: f32,
-    freq: f32,
-    phase: f32,
-    rgb: (u8, u8, u8),
-    peak_alpha: u8,
-) {
-    let steps = 44usize;
-    let mut mesh = egui::Mesh::default();
-    let white_uv = egui::pos2(0.0, 0.0);
-    let zero = Color32::from_rgba_unmultiplied(rgb.0, rgb.1, rgb.2, 0);
-    for s in 0..=steps {
-        let u = s as f32 / steps as f32;
-        let edge_fade = (u * PI).sin().powf(0.8);
-        let x = rect.left() + u * rect.width();
-        let wave = (u * TAU * freq + phase).sin() * amp * rect.height()
-            - (u - 0.5).powi(2) * rect.height() * 0.14;
-        let ym = rect.top() + rect.height() * y_base + wave;
-        let hh = half_height * rect.height() * (0.75 + 0.25 * (u * TAU + phase * 0.6).cos());
-        let mid = Color32::from_rgba_unmultiplied(rgb.0, rgb.1, rgb.2, (peak_alpha as f32 * edge_fade) as u8);
-        mesh.vertices.push(egui::epaint::Vertex { pos: Pos2::new(x, ym - hh), uv: white_uv, color: zero });
-        mesh.vertices.push(egui::epaint::Vertex { pos: Pos2::new(x, ym), uv: white_uv, color: mid });
-        mesh.vertices.push(egui::epaint::Vertex { pos: Pos2::new(x, ym + hh), uv: white_uv, color: zero });
-        if s > 0 {
-            let b = (s * 3) as u32;
-            let p = b - 3;
-            mesh.indices.extend_from_slice(&[p, b, p + 1, p + 1, b, b + 1]);
-            mesh.indices.extend_from_slice(&[p + 1, b + 1, p + 2, p + 2, b + 1, b + 2]);
-        }
-    }
-    painter.add(egui::Shape::mesh(mesh));
 }
 
 /// Periodic diagonal shooting stars streaking across the dark upper sky of the Perseids photo.

@@ -101,21 +101,20 @@ impl BackgroundEngine {
         let measured = self
             .active_preset
             .as_ref()
-            .filter(|(k, _, _)| *k == cfg.kind)
+            .filter(|(k, _, _)| *k == cfg.kind.canonical())
             .map(|(_, _, l)| *l);
-        let raw = match cfg.kind {
+        let raw = match cfg.kind.canonical() {
             BackgroundKind::None => return None,
             BackgroundKind::CustomImage => {
                 self.avg_luminance.unwrap_or(if base_is_light { 0.80 } else { 0.14 })
             }
-            BackgroundKind::AnimatedAurora => measured.unwrap_or(0.06),
-            BackgroundKind::AnimatedStarfield => measured.unwrap_or(0.09),
+            BackgroundKind::AnimatedBlackHole => measured.unwrap_or(0.09),
+            BackgroundKind::AnimatedBlueEarth => measured.unwrap_or(0.14),
+            BackgroundKind::AnimatedMeteorShower => measured.unwrap_or(0.22),
+            BackgroundKind::AnimatedMonoBlackHole => measured.unwrap_or(0.12),
+            BackgroundKind::AnimatedNebula => measured.unwrap_or(0.18),
             BackgroundKind::AnimatedGradient => 0.18,
-            BackgroundKind::AnimatedBlackHole => measured.unwrap_or(0.11),
-            BackgroundKind::AnimatedSaturn => measured.unwrap_or(0.08),
-            BackgroundKind::AnimatedNebula => measured.unwrap_or(0.26),
-            BackgroundKind::AnimatedSolarSystem => measured.unwrap_or(0.10),
-            BackgroundKind::AnimatedMeteorShower => measured.unwrap_or(0.12),
+            _ => 0.12,
         };
         let eff = raw * (1.0 - dim) + 0.04 * dim;
         Some(eff.clamp(0.0, 1.0))
@@ -348,9 +347,10 @@ impl BackgroundEngine {
                 paint_animated_gradient(&painter, rect, t);
             }
             preset_kind => {
-                self.ensure_preset_loaded(ctx, preset_kind);
+                let canon = preset_kind.canonical();
+                self.ensure_preset_loaded(ctx, canon);
                 if let Some((k, tex, _)) = &self.active_preset {
-                    if *k == preset_kind {
+                    if *k == canon {
                         let uv = compute_cover_uv_animated(
                             rect.size(),
                             tex.size_vec2(),
@@ -372,7 +372,7 @@ impl BackgroundEngine {
         }
 
         if cfg.animation_enabled {
-            space_bg::paint_ambient_layer(&painter, cfg.kind, rect, t, mouse_norm);
+            space_bg::paint_ambient_layer(&painter, cfg.kind.canonical(), rect, t, mouse_norm);
             self.interactive.paint_effects(&painter);
             let interval_ms = if self.interactive.has_active_effects() { 16 } else { 33 };
             ctx.request_repaint_after(Duration::from_millis(interval_ms));
@@ -380,6 +380,7 @@ impl BackgroundEngine {
     }
 
     fn ensure_preset_loaded(&mut self, ctx: &egui::Context, kind: BackgroundKind) {
+        let kind = kind.canonical();
         if self.active_preset.as_ref().map(|(k, _, _)| *k) == Some(kind) {
             return;
         }
@@ -401,17 +402,30 @@ impl BackgroundEngine {
         if let Some(err) = &self.load_error {
             return err.clone();
         }
-        match cfg.kind {
+        match cfg.kind.canonical() {
             BackgroundKind::None => "Sin fondo personalizado".to_string(),
-            BackgroundKind::AnimatedAurora => "Foto real: Aurora boreal desde la EEI (NASA iss035e008716)".to_string(),
-            BackgroundKind::AnimatedStarfield => "Foto real: Campo Profundo SMACS 0723 (NASA/ESA/CSA JWST)".to_string(),
-            BackgroundKind::AnimatedBlackHole => "Fondo realista: Agujero negro con disco de acreción relativista (16:9)".to_string(),
-            BackgroundKind::AnimatedSaturn => "Foto real: Saturno en eclipse (NASA/JPL Cassini PIA17172)".to_string(),
-            BackgroundKind::AnimatedNebula => "Foto real: Nebulosa de Carina (NASA/ESA/CSA JWST NIRCam)".to_string(),
-            BackgroundKind::AnimatedSolarSystem => "Fondo realista: Sistema Solar en espacio profundo (16:9)".to_string(),
-            BackgroundKind::AnimatedMeteorShower => "Foto real: Lluvia de Perseidas y Vía Láctea (NASA NHQ202108100009)".to_string(),
+            BackgroundKind::AnimatedBlackHole => {
+                "Horizonte de sucesos blanco/azul · clic: lente gravitacional y plasma"
+                    .to_string()
+            }
+            BackgroundKind::AnimatedBlueEarth => {
+                "Foto real: Blue Marble 2012 (NASA GSFC) · clic: pulso orbital"
+                    .to_string()
+            }
+            BackgroundKind::AnimatedMeteorShower => {
+                "Cielo al atardecer con estrella fugaz · clic: lanza un bólido"
+                    .to_string()
+            }
+            BackgroundKind::AnimatedMonoBlackHole => {
+                "Singularidad monocroma original · clic: onda B&N y partículas atraídas"
+                    .to_string()
+            }
+            BackgroundKind::AnimatedNebula => {
+                "Nebulosa violeta con planeta anillado · clic: floración estelar"
+                    .to_string()
+            }
             BackgroundKind::AnimatedGradient => "Fondo animado: Gradiente vivo".to_string(),
-            BackgroundKind::CustomImage => {
+            _ => {
                 if let Some(v) = &self.video {
                     format!("Video MP4 en reproducción ({}×{} · {:.0} fps en bucle)", v.width, v.height, v.fps)
                 } else if self.frames.is_empty() {
@@ -916,12 +930,10 @@ mod tests {
     fn all_embedded_space_presets_decode_cleanly() {
         let presets = [
             BackgroundKind::AnimatedBlackHole,
-            BackgroundKind::AnimatedSaturn,
-            BackgroundKind::AnimatedNebula,
-            BackgroundKind::AnimatedSolarSystem,
+            BackgroundKind::AnimatedBlueEarth,
             BackgroundKind::AnimatedMeteorShower,
-            BackgroundKind::AnimatedAurora,
-            BackgroundKind::AnimatedStarfield,
+            BackgroundKind::AnimatedMonoBlackHole,
+            BackgroundKind::AnimatedNebula,
         ];
         for kind in presets {
             let bytes = space_bg::preset_jpeg_bytes(kind).expect("preset bytes present");
@@ -940,5 +952,8 @@ mod tests {
             );
             assert!(uv.left() >= 0.0 && uv.right() <= 1.0 && uv.top() >= 0.0 && uv.bottom() <= 1.0);
         }
+        assert_eq!(BackgroundKind::AnimatedAurora.canonical(), BackgroundKind::AnimatedBlueEarth);
+        assert_eq!(BackgroundKind::AnimatedSaturn.canonical(), BackgroundKind::AnimatedMonoBlackHole);
+        assert!(space_bg::preset_jpeg_bytes(BackgroundKind::AnimatedSaturn).is_some());
     }
 }

@@ -1,14 +1,15 @@
 # Créditos de fondos espaciales integrados (`assets/backgrounds/`)
 
-Todos los archivos fueron recortados y optimizados a `1440×810` (16:9 JPEG) para integrarse en el binario de Orbit IDE sin requerir descargas externas.
+Todos los fondos incluidos fueron optimizados a `1440×810` (16:9 JPEG, `565 KB` en total) para integrarse en Orbit IDE sin descargas externas ni licencias de redistribución conflictivas.
 
-## Fotografías oficiales de la NASA (dominio público)
-- **`saturn.jpg`** — *The Day the Earth Smiled* (`PIA17172`), sonda **Cassini** (NASA/JPL-Caltech/SSI).
-- **`nebula.jpg`** — *"Cosmic Cliffs" in the Carina Nebula* (`carina_nebula`), **James Webb Space Telescope** NIRCam (NASA/ESA/CSA/STScI).
-- **`starfield.jpg`** — *Webb's First Deep Field* (`webb_first_deep_field`, cúmulo SMACS 0723), **JWST** NIRCam (NASA/ESA/CSA/STScI).
-- **`meteor_shower.jpg`** — *Perseid Meteor Shower* (`NHQ202108100009`), NASA / Bill Ingalls.
-- **`aurora.jpg`** — *Aurora Borealis & city lights from orbit* (`iss035e008716`), tripulación de la Expedición 35 en la **ISS** (NASA).
+## Fotografía oficial de la NASA (dominio público)
+- **`blue_earth.jpg`** — *Blue Marble 2012* (`GSFC_20171208_Archive_e001386`), NASA Goddard Space Flight Center (compuesta sobre un campo estelar oscuro 16:9).
 
-## Visualizaciones fotorrealistas generadas (16:9)
-- **`black_hole.jpg`** — Render fotorrealista de agujero negro supermasivo con disco de acreción relativista y lente gravitacional (creado para pantalla ancha 16:9 oscura).
-- **`solar_system.jpg`** — Render fotorrealista del Sistema Solar en espacio profundo (creado para reemplazar los collages clásicos superpuestos por una composición panorámica limpia sin texto).
+## Visualizaciones originales 16:9 creadas para Orbit IDE
+Para respetar los términos de uso personal/no comercial de los videos MP4 de terceros (y evitar redistribuir personajes con copyright como Silver Surfer de Marvel o archivos de 131 MB en un repositorio público), estos 4 fondos son renders originales equivalentes en estilo y paleta:
+- **`event_horizon.jpg`** — Horizonte de sucesos minimalista en blanco y azul pálido con sutil borde interior rojizo sobre negro OLED.
+- **`sunset_meteor.jpg`** — Cielo al atardecer sobre las nubes en tonos dorados y violetas con estrella fugaz.
+- **`mono_singularity.jpg`** — Agujero negro colosal en blanco y negro de alto contraste con destello lateral y un astronauta anónimo original para escala.
+- **`violet_nebula.jpg`** — Nebulosa violeta/magenta y azul eléctrico con franjas de polvo oscuro y un pequeño planeta con anillos.
+
+> Si quieres usar en tu PC videos `.mp4` descargados personalmente (por ejemplo, de Wallsflow), arrástralos a la ventana de Orbit o selecciónalos en **Ajustes → Aspecto → Imagen / GIF / MP4** (requiere `ffmpeg` instalado).

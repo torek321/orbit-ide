@@ -648,7 +648,7 @@ fn render_appearance_section(app: &mut OrbitApp, ui: &mut egui::Ui, p: &Palette)
     grouped_card(ui, p, |ui| {
         ui.horizontal_wrapped(|ui| {
             for kind in BackgroundKind::all() {
-                let active = app.state.background.kind == *kind;
+                let active = app.state.background.kind.canonical() == *kind;
                 let btn = egui::Button::new(
                     RichText::new(kind.label())
                         .size(12.2)
