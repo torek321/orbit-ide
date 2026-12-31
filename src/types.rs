@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 
 use chrono::{DateTime, Utc};
@@ -35,7 +36,7 @@ impl ProviderKind {
         match self {
             ProviderKind::OpenAiCompatible => "gpt-4o",
             ProviderKind::Anthropic => "claude-3-7-sonnet-latest",
-            ProviderKind::Gemini => "gemini-4-neon",
+            ProviderKind::Gemini => "gemini-helium",
             ProviderKind::Ollama => "qwen2.5-coder:latest",
         }
     }
@@ -44,10 +45,11 @@ impl ProviderKind {
         match self {
             ProviderKind::Gemini => &[
                 "gemini-4-neon",
-                "gemini-helium",
                 "gemini-4-carbon",
+                "gemini-helium",
                 "gemini-4-hydrogen",
                 "gemini-3.5-flash-lite",
+                "gemini-3.1-flash-lite",
             ],
             ProviderKind::OpenAiCompatible => &["gpt-4o", "gpt-4.1", "o3-mini"],
             ProviderKind::Anthropic => &["claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"],
@@ -61,9 +63,9 @@ impl ProviderKind {
 
     pub fn all() -> &'static [ProviderKind] {
         &[
-            ProviderKind::OpenAiCompatible,
-            ProviderKind::Anthropic,
             ProviderKind::Gemini,
+            ProviderKind::Anthropic,
+            ProviderKind::OpenAiCompatible,
             ProviderKind::Ollama,
         ]
     }
@@ -79,7 +81,7 @@ pub enum ThinkingLevel {
 
 impl Default for ThinkingLevel {
     fn default() -> Self {
-        ThinkingLevel::Medium
+        ThinkingLevel::High
     }
 }
 
@@ -125,6 +127,7 @@ impl ThinkingLevel {
 pub enum PermissionMode {
     AskReview,
     Default,
+    ProceedInSandbox,
     Turbo,
 }
 
@@ -139,6 +142,7 @@ impl PermissionMode {
         match self {
             PermissionMode::AskReview => "Solicitar revisión",
             PermissionMode::Default => "Predeterminado",
+            PermissionMode::ProceedInSandbox => "Proceed in Sandbox",
             PermissionMode::Turbo => "Turbo",
         }
     }
@@ -147,23 +151,17 @@ impl PermissionMode {
         match self {
             PermissionMode::AskReview => "Revisión",
             PermissionMode::Default => "Preguntar",
+            PermissionMode::ProceedInSandbox => "Sandbox",
             PermissionMode::Turbo => "Turbo",
         }
     }
 
     pub fn description(&self) -> &'static str {
         match self {
-            PermissionMode::AskReview => "Todos los comandos requieren aprobación.",
-            PermissionMode::Default => "Preguntar antes de realizar operaciones sensibles.",
-            PermissionMode::Turbo => "Ejecutar todos los comandos sin restricciones.",
-        }
-    }
-
-    pub fn requires_approval(&self, tool_name: &str) -> bool {
-        match self {
-            PermissionMode::Turbo => false,
-            PermissionMode::AskReview => tool_name != "update_steps",
-            PermissionMode::Default => matches!(tool_name, "write_file" | "run_command"),
+            PermissionMode::AskReview => "Todos los comandos y escrituras requieren aprobación.",
+            PermissionMode::Default => "Pregunta antes de operaciones sensibles (escribir / ejecutar).",
+            PermissionMode::ProceedInSandbox => "Ejecuta comandos automáticamente dentro del sandbox aislado.",
+            PermissionMode::Turbo => "Ejecuta todos los comandos permitidos sin preguntar.",
         }
     }
 
@@ -171,9 +169,108 @@ impl PermissionMode {
         &[
             PermissionMode::AskReview,
             PermissionMode::Default,
+            PermissionMode::ProceedInSandbox,
             PermissionMode::Turbo,
         ]
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AccessPolicy {
+    Allow,
+    Ask,
+    Deny,
+}
+
+impl Default for AccessPolicy {
+    fn default() -> Self {
+        AccessPolicy::Ask
+    }
+}
+
+impl AccessPolicy {
+    pub fn label(&self) -> &'static str {
+        match self {
+            AccessPolicy::Allow => "Permitir",
+            AccessPolicy::Ask => "Preguntar",
+            AccessPolicy::Deny => "Denegar",
+        }
+    }
+
+    pub fn all() -> &'static [AccessPolicy] {
+        &[AccessPolicy::Allow, AccessPolicy::Ask, AccessPolicy::Deny]
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SecurityPolicy {
+    #[serde(default)]
+    pub tool_policy: PermissionMode,
+    #[serde(default)]
+    pub non_workspace_access: AccessPolicy,
+    #[serde(default = "default_internet_policy")]
+    pub internet_policy: AccessPolicy,
+    #[serde(default = "default_true")]
+    pub sandbox_enabled: bool,
+    #[serde(default = "default_timeout_secs")]
+    pub command_timeout_secs: u64,
+    #[serde(default)]
+    pub command_allowlist: Vec<String>,
+    #[serde(default = "default_denylist")]
+    pub command_denylist: Vec<String>,
+    #[serde(default)]
+    pub permission_grants: Vec<PermissionGrant>,
+}
+
+fn default_internet_policy() -> AccessPolicy {
+    AccessPolicy::Allow
+}
+fn default_true() -> bool {
+    true
+}
+fn default_timeout_secs() -> u64 {
+    60
+}
+fn default_denylist() -> Vec<String> {
+    vec![
+        "rm -rf /".to_string(),
+        "format c:".to_string(),
+        "mkfs".to_string(),
+        "shutdown".to_string(),
+        "reboot".to_string(),
+    ]
+}
+
+impl Default for SecurityPolicy {
+    fn default() -> Self {
+        Self {
+            tool_policy: PermissionMode::Default,
+            non_workspace_access: AccessPolicy::Ask,
+            internet_policy: AccessPolicy::Allow,
+            sandbox_enabled: true,
+            command_timeout_secs: 60,
+            command_allowlist: vec!["cargo check".to_string(), "cargo test".to_string()],
+            command_denylist: default_denylist(),
+            permission_grants: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SecurityOverrides {
+    pub tool_policy: Option<PermissionMode>,
+    pub non_workspace_access: Option<AccessPolicy>,
+    pub internet_policy: Option<AccessPolicy>,
+    pub sandbox_enabled: Option<bool>,
+    #[serde(default)]
+    pub permission_grants: Vec<PermissionGrant>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionGrant {
+    pub tool: String,
+    pub pattern: String,
+    pub allow: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +324,7 @@ pub struct ModelOption {
     pub display_name: &'static str,
     pub provider: ProviderKind,
     pub is_new: bool,
+    pub is_orchestrator: bool,
     pub default_thinking: ThinkingLevel,
     pub context_window: u64,
 }
@@ -238,6 +336,7 @@ pub fn catalog_models() -> &'static [ModelOption] {
             display_name: "Gemini Neon",
             provider: ProviderKind::Gemini,
             is_new: true,
+            is_orchestrator: false,
             default_thinking: ThinkingLevel::High,
             context_window: 1_048_576,
         },
@@ -246,6 +345,7 @@ pub fn catalog_models() -> &'static [ModelOption] {
             display_name: "Gemini Carbon",
             provider: ProviderKind::Gemini,
             is_new: true,
+            is_orchestrator: false,
             default_thinking: ThinkingLevel::Medium,
             context_window: 1_048_576,
         },
@@ -254,7 +354,8 @@ pub fn catalog_models() -> &'static [ModelOption] {
             display_name: "Gemini Helium",
             provider: ProviderKind::Gemini,
             is_new: true,
-            default_thinking: ThinkingLevel::Medium,
+            is_orchestrator: false,
+            default_thinking: ThinkingLevel::High,
             context_window: 1_048_576,
         },
         ModelOption {
@@ -262,7 +363,26 @@ pub fn catalog_models() -> &'static [ModelOption] {
             display_name: "Gemini Hydrogen",
             provider: ProviderKind::Gemini,
             is_new: false,
+            is_orchestrator: false,
             default_thinking: ThinkingLevel::High,
+            context_window: 1_048_576,
+        },
+        ModelOption {
+            id: "orchestrator-neon",
+            display_name: "Orchestrator (Neon)",
+            provider: ProviderKind::Gemini,
+            is_new: true,
+            is_orchestrator: true,
+            default_thinking: ThinkingLevel::High,
+            context_window: 1_048_576,
+        },
+        ModelOption {
+            id: "orchestrator-carbon",
+            display_name: "Orchestrator (Carbon)",
+            provider: ProviderKind::Gemini,
+            is_new: true,
+            is_orchestrator: true,
+            default_thinking: ThinkingLevel::Medium,
             context_window: 1_048_576,
         },
         ModelOption {
@@ -270,6 +390,7 @@ pub fn catalog_models() -> &'static [ModelOption] {
             display_name: "Gemini 3.5 Flash-Lite",
             provider: ProviderKind::Gemini,
             is_new: false,
+            is_orchestrator: false,
             default_thinking: ThinkingLevel::Low,
             context_window: 1_048_576,
         },
@@ -278,6 +399,7 @@ pub fn catalog_models() -> &'static [ModelOption] {
             display_name: "Claude Opus 5.5",
             provider: ProviderKind::Anthropic,
             is_new: false,
+            is_orchestrator: false,
             default_thinking: ThinkingLevel::Medium,
             context_window: 200_000,
         },
@@ -286,6 +408,7 @@ pub fn catalog_models() -> &'static [ModelOption] {
             display_name: "Claude 3.7 Sonnet",
             provider: ProviderKind::Anthropic,
             is_new: false,
+            is_orchestrator: false,
             default_thinking: ThinkingLevel::Medium,
             context_window: 200_000,
         },
@@ -294,6 +417,7 @@ pub fn catalog_models() -> &'static [ModelOption] {
             display_name: "GPT-4o",
             provider: ProviderKind::OpenAiCompatible,
             is_new: false,
+            is_orchestrator: false,
             default_thinking: ThinkingLevel::Medium,
             context_window: 128_000,
         },
@@ -304,12 +428,21 @@ pub fn model_context_window(model_id: &str) -> u64 {
     if let Some(m) = catalog_models().iter().find(|m| m.id == model_id) {
         return m.context_window;
     }
-    if model_id.starts_with("gemini") {
+    if model_id.starts_with("gemini") || model_id.starts_with("orchestrator") {
         1_048_576
     } else if model_id.starts_with("claude") {
         200_000
     } else {
         128_000
+    }
+}
+
+/// Resolve virtual Orchestrator model aliases into real planner/executor API model IDs.
+pub fn resolve_api_model(model_id: &str) -> (&str, Option<&'static str>) {
+    match model_id {
+        "orchestrator-neon" => ("gemini-4-neon", Some("gemini-helium")),
+        "orchestrator-carbon" => ("gemini-4-carbon", Some("gemini-helium")),
+        other => (other, None),
     }
 }
 
@@ -323,6 +456,8 @@ pub struct ProviderConfig {
     pub max_tool_rounds: usize,
     #[serde(default)]
     pub thinking_level: ThinkingLevel,
+    #[serde(default = "default_true")]
+    pub streaming: bool,
 }
 
 impl Default for ProviderConfig {
@@ -333,8 +468,9 @@ impl Default for ProviderConfig {
             model: ProviderKind::Gemini.default_model().to_string(),
             api_key: String::new(),
             temperature: 0.2,
-            max_tool_rounds: 8,
+            max_tool_rounds: 10,
             thinking_level: ThinkingLevel::High,
+            streaming: true,
         }
     }
 }
@@ -348,6 +484,17 @@ pub enum Role {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Attachment {
+    pub id: String,
+    pub name: String,
+    pub mime_type: String,
+    pub path: Option<String>,
+    pub size_bytes: usize,
+    pub data_base64: String,
+    pub is_image: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolRecord {
     pub id: String,
     pub name: String,
@@ -358,12 +505,25 @@ pub struct ToolRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModifiedFileEntry {
+    pub path: String,
+    pub added_lines: usize,
+    pub removed_lines: usize,
+    pub diff: String,
+    pub timestamp: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub id: String,
     pub role: Role,
     pub content: String,
     pub tool_name: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
     pub timestamp: DateTime<Utc>,
+    #[serde(default)]
+    pub is_streaming: bool,
 }
 
 impl ChatMessage {
@@ -373,7 +533,25 @@ impl ChatMessage {
             role,
             content: content.into(),
             tool_name: None,
+            attachments: Vec::new(),
             timestamp: Utc::now(),
+            is_streaming: false,
+        }
+    }
+
+    pub fn with_attachments(
+        role: Role,
+        content: impl Into<String>,
+        attachments: Vec<Attachment>,
+    ) -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+            role,
+            content: content.into(),
+            tool_name: None,
+            attachments,
+            timestamp: Utc::now(),
+            is_streaming: false,
         }
     }
 
@@ -383,7 +561,9 @@ impl ChatMessage {
             role: Role::Tool,
             content: content.into(),
             tool_name: Some(name.into()),
+            attachments: Vec::new(),
             timestamp: Utc::now(),
+            is_streaming: false,
         }
     }
 }
@@ -394,6 +574,7 @@ pub enum StepStatus {
     InProgress,
     Done,
     Failed,
+    Skipped,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -406,6 +587,8 @@ pub struct StepItem {
 pub struct Artifact {
     pub id: String,
     pub title: String,
+    #[serde(default)]
+    pub kind: String,
     pub path: Option<String>,
     pub content: String,
     pub diff: Option<String>,
@@ -417,19 +600,194 @@ pub struct SkillInfo {
     pub name: String,
     pub description: String,
     pub path: String,
+    pub scope: String,
     pub body: String,
     pub active: bool,
+    #[serde(default)]
+    pub is_builtin: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuleInfo {
+    pub name: String,
+    pub path: String,
+    pub scope: String,
+    pub description: String,
+    pub content: String,
+    pub truncated: bool,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomAgentDef {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub system_prompt: String,
+    pub model: Option<String>,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginInfo {
+    pub dir_name: String,
+    pub name: String,
+    pub description: String,
+    pub path: String,
+    pub author: Option<String>,
+    pub enabled: bool,
+    pub skills_count: usize,
+    pub rules_count: usize,
+    pub hooks_count: usize,
+    pub mcp_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SubagentState {
+    Running,
+    Idle,
+    Completed,
+    Failed,
+    Killed,
+}
+
+impl SubagentState {
+    pub fn label(&self) -> &'static str {
+        match self {
+            SubagentState::Running => "running",
+            SubagentState::Idle => "idle",
+            SubagentState::Completed => "done",
+            SubagentState::Failed => "error",
+            SubagentState::Killed => "killed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubagentRecord {
+    pub id: String,
+    pub role: String,
+    pub prompt: String,
+    pub model: String,
+    pub state: SubagentState,
+    pub output: String,
+    pub messages: Vec<String>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskState {
+    Running,
+    Completed,
+    Failed,
+    Killed,
+}
+
+impl TaskState {
+    pub fn label(&self) -> &'static str {
+        match self {
+            TaskState::Running => "running",
+            TaskState::Completed => "done",
+            TaskState::Failed => "error",
+            TaskState::Killed => "killed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackgroundTaskRecord {
+    pub id: String,
+    pub command: String,
+    pub cwd: String,
+    pub state: TaskState,
+    pub output: String,
+    pub exit_code: Option<i32>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScheduleKind {
+    OneOff,
+    Cron,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScheduledTaskState {
+    Active,
+    Paused,
+    Completed,
+    Error,
+}
+
+impl ScheduledTaskState {
+    pub fn label(&self) -> &'static str {
+        match self {
+            ScheduledTaskState::Active => "active",
+            ScheduledTaskState::Paused => "paused",
+            ScheduledTaskState::Completed => "completed",
+            ScheduledTaskState::Error => "error",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScheduledTask {
+    pub id: String,
+    pub name: String,
+    pub prompt: String,
+    pub project_id: Option<String>,
+    pub kind: ScheduleKind,
+    pub cron_expr: String,
+    pub fire_at: Option<DateTime<Utc>>,
+    pub timezone: String,
+    pub state: ScheduledTaskState,
+    pub last_run: Option<DateTime<Utc>>,
+    pub last_result: String,
+    pub run_count: u64,
+    #[serde(default)]
+    pub logs: Vec<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub overrides: SecurityOverrides,
+    pub created_at: DateTime<Utc>,
+}
+
+impl Project {
+    pub fn new(name: impl Into<String>, path: impl Into<String>) -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+            name: name.into(),
+            path: path.into(),
+            overrides: SecurityOverrides::default(),
+            created_at: Utc::now(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
     pub id: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
     pub title: String,
     pub workspace: String,
     pub messages: Vec<ChatMessage>,
     pub tool_log: Vec<ToolRecord>,
     pub steps: Vec<StepItem>,
     pub artifacts: Vec<Artifact>,
+    #[serde(default)]
+    pub modified_files: Vec<ModifiedFileEntry>,
+    #[serde(default)]
+    pub subagents: Vec<SubagentRecord>,
     #[serde(default)]
     pub metrics: UsageMetrics,
     pub created_at: DateTime<Utc>,
@@ -441,15 +799,18 @@ impl Session {
         let now = Utc::now();
         Self {
             id: Uuid::new_v4().to_string(),
-            title: "Nueva sesión".to_string(),
+            project_id: None,
+            title: "Nueva conversación".to_string(),
             workspace: workspace.into(),
             messages: vec![ChatMessage::new(
                 Role::Assistant,
-                "Hola, soy Orbit. Puedo leer y editar tu proyecto, ejecutar comandos, usar tus skills SKILL.md y adaptar mi nivel de razonamiento.",
+                "Hola, soy **Orbit**. Puedo inspeccionar y editar tu proyecto, ejecutar comandos en sandbox, lanzar subagentes, usar `SKILL.md` / Rules / Hooks / MCP y programar tareas.\n\n> [!TIP]\n> Escribe `/` para ver comandos rápidos o `@` para adjuntar archivos, conversaciones, reglas o herramientas MCP.",
             )],
             tool_log: Vec::new(),
             steps: Vec::new(),
             artifacts: Vec::new(),
+            modified_files: Vec::new(),
+            subagents: Vec::new(),
             metrics: UsageMetrics::default(),
             created_at: now,
             updated_at: now,
@@ -465,69 +826,123 @@ pub struct AppStateData {
     pub sessions: Vec<Session>,
     pub active_session_id: String,
     #[serde(default)]
+    pub projects: Vec<Project>,
+    #[serde(default)]
+    pub active_project_id: Option<String>,
+    #[serde(default)]
     pub theme: ThemeMode,
+    #[serde(default = "default_chat_width")]
+    pub conversation_width: f32,
     #[serde(default)]
-    pub permissions: PermissionMode,
+    pub security: SecurityPolicy,
     #[serde(default)]
-    pub default_permissions: PermissionMode,
+    pub scheduled_tasks: Vec<ScheduledTask>,
+    #[serde(default)]
+    pub plugin_enabled: HashMap<String, bool>,
+    #[serde(default = "default_true")]
+    pub notifications_enabled: bool,
+    // Legacy fields preserved for backward compatibility when loading older state.json
+    #[serde(default)]
+    pub permissions: Option<PermissionMode>,
+    #[serde(default)]
+    pub default_permissions: Option<PermissionMode>,
+}
+
+fn default_chat_width() -> f32 {
+    920.0
 }
 
 impl AppStateData {
     pub fn default_with_workspace(workspace: String) -> Self {
-        let session = Session::new(&workspace);
+        let proj_name = std::path::Path::new(&workspace)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Workspace".to_string());
+        let project = Project::new(proj_name, &workspace);
+        let proj_id = project.id.clone();
+
+        let mut session = Session::new(&workspace);
+        session.project_id = Some(proj_id.clone());
         let id = session.id.clone();
+
         Self {
             provider: ProviderConfig::default(),
             workspace: workspace.clone(),
             skill_roots: vec![
+                format!("{workspace}/.agents/skills"),
                 format!("{workspace}/app-cloning-tools"),
-                "/home/antigravity/app-cloning-tools".to_string(),
             ],
             sessions: vec![session],
             active_session_id: id,
+            projects: vec![project],
+            active_project_id: Some(proj_id),
             theme: ThemeMode::Dark,
-            permissions: PermissionMode::Default,
-            default_permissions: PermissionMode::Default,
+            conversation_width: 920.0,
+            security: SecurityPolicy::default(),
+            scheduled_tasks: Vec::new(),
+            plugin_enabled: HashMap::new(),
+            notifications_enabled: true,
+            permissions: None,
+            default_permissions: None,
         }
     }
+
+    pub fn active_project(&self) -> Option<&Project> {
+        let pid = self.active_project_id.as_deref()?;
+        self.projects.iter().find(|p| p.id == pid)
+    }
+
+    pub fn active_project_mut(&mut self) -> Option<&mut Project> {
+        let pid = self.active_project_id.clone()?;
+        self.projects.iter_mut().find(|p| p.id == pid)
+    }
+
+    pub fn effective_tool_policy(&self) -> PermissionMode {
+        self.active_project()
+            .and_then(|p| p.overrides.tool_policy)
+            .unwrap_or(self.security.tool_policy)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ApprovalDecision {
+    AllowOnce,
+    AllowAlwaysInProject,
+    Deny,
 }
 
 #[derive(Debug, Clone)]
 pub struct ApprovalRequest {
     pub tool_name: String,
+    pub reason: String,
     pub arguments: String,
-    pub reply_tx: Sender<bool>,
+    pub reply_tx: Sender<ApprovalDecision>,
+}
+
+#[derive(Debug, Clone)]
+pub struct QuestionRequest {
+    pub question: String,
+    pub options: Vec<String>,
+    pub allow_multi: bool,
+    pub reply_tx: Sender<Option<String>>,
 }
 
 #[derive(Debug, Clone)]
 pub enum AgentEvent {
     Status(String),
+    StreamStart,
+    StreamDelta(String),
+    StreamEnd,
     StepUpdate(Vec<StepItem>),
     MetricsUpdate(UsageMetrics),
     ApprovalRequired(ApprovalRequest),
+    QuestionRequired(QuestionRequest),
     ToolExecuted(ToolRecord),
     ArtifactCreated(Artifact),
+    ModifiedFile(ModifiedFileEntry),
+    SubagentUpdated(SubagentRecord),
     MessageAdded(ChatMessage),
+    Notification(String),
     Finished(Result<(), String>),
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn permission_mode_enforces_rules() {
-        assert!(!PermissionMode::Turbo.requires_approval("run_command"));
-        assert!(!PermissionMode::Turbo.requires_approval("write_file"));
-
-        assert!(PermissionMode::Default.requires_approval("run_command"));
-        assert!(PermissionMode::Default.requires_approval("write_file"));
-        assert!(!PermissionMode::Default.requires_approval("read_file"));
-        assert!(!PermissionMode::Default.requires_approval("list_dir"));
-
-        assert!(PermissionMode::AskReview.requires_approval("read_file"));
-        assert!(PermissionMode::AskReview.requires_approval("run_command"));
-        assert!(!PermissionMode::AskReview.requires_approval("update_steps"));
-    }
-}
-
