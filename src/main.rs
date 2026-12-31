@@ -21,7 +21,8 @@ fn main() -> eframe::Result<()> {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Orbit")
             .with_inner_size([1360.0, 840.0])
-            .with_min_inner_size([900.0, 580.0]),
+            .with_min_inner_size([900.0, 580.0])
+            .with_icon(icons::generate_black_hole_icon_data(64)),
         ..Default::default()
     };
 

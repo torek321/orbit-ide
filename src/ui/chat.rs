@@ -4,8 +4,8 @@ use image::{ImageBuffer, Rgba};
 use uuid::Uuid;
 
 use crate::icons::{
-    draw_bolt_icon, draw_chevron_down, draw_claude_starburst, draw_context_ring,
-    draw_gemini_sparkle, draw_model_ring, draw_shield_icon, paint_icon_box,
+    draw_black_hole_icon, draw_bolt_icon, draw_chevron_down, draw_claude_starburst,
+    draw_context_ring, draw_gemini_sparkle, draw_model_ring, draw_shield_icon, paint_icon_box,
 };
 use crate::mentions::{apply_mention, build_mention_suggestions, extract_active_mention};
 use crate::slash_commands::filter_slash_commands;
@@ -491,6 +491,26 @@ fn render_messages_panel(app: &mut OrbitApp, ctx: &egui::Context) {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.add_space(6.0);
+                    if messages.is_empty() && !app.is_busy {
+                        let t = ctx.input(|i| i.time as f32);
+                        ui.add_space((ui.available_height() * 0.22).max(28.0));
+                        ui.vertical_centered(|ui| {
+                            let hero_rect = paint_icon_box(ui, 92.0);
+                            draw_black_hole_icon(ui.painter(), hero_rect, t);
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new("Orbit")
+                                    .size(22.0)
+                                    .strong()
+                                    .color(p.text_primary),
+                            );
+                            ui.label(
+                                RichText::new("¿En qué trabajamos hoy?")
+                                    .size(13.0)
+                                    .color(p.text_muted),
+                            );
+                        });
+                    }
                     for (idx, msg) in messages.iter().enumerate() {
                         ui.horizontal(|ui| {
                             ui.add_space(side_pad);
@@ -558,8 +578,9 @@ fn render_messages_panel(app: &mut OrbitApp, ctx: &egui::Context) {
                                     }
                                     Role::Assistant | Role::System => {
                                         ui.horizontal(|ui| {
-                                            let r = paint_icon_box(ui, 13.0);
-                                            ui.painter().circle_filled(r.center(), 3.5, p.accent);
+                                            let r = paint_icon_box(ui, 16.0);
+                                            let t = ctx.input(|i| i.time as f32);
+                                            draw_black_hole_icon(ui.painter(), r, t);
                                             ui.label(
                                                 RichText::new("Orbit")
                                                     .strong()

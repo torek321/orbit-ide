@@ -27,7 +27,7 @@ use crate::customizations::mcp::{discover_server, load_mcp_config, McpConfigFile
 use crate::customizations::plugins::{load_custom_agents, load_plugins};
 use crate::customizations::rules::{build_active_rules_prompt, load_rules};
 use crate::customizations::skills::{build_active_skills_prompt, load_skills_with_precedence};
-use crate::icons::{draw_orbit_logo, paint_icon_box};
+use crate::icons::{draw_black_hole_icon, paint_icon_box};
 use crate::mentions::resolve_mentions_context;
 use crate::provider::{fetch_available_models, single_shot_text};
 use crate::scheduler::is_task_due;
@@ -891,8 +891,9 @@ impl OrbitApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    let r = paint_icon_box(ui, 16.0);
-                    draw_orbit_logo(ui.painter(), r, p.accent);
+                    let r = paint_icon_box(ui, 24.0);
+                    let t = ctx.input(|i| i.time as f32);
+                    draw_black_hole_icon(ui.painter(), r, t);
                     ui.label(RichText::new("Orbit").strong().size(15.5).color(p.text_primary));
                     ui.separator();
                     ui.label(RichText::new(&self.state.workspace).size(11.5).color(p.text_muted));
@@ -951,13 +952,9 @@ impl eframe::App for OrbitApp {
             || self.customizations_rx.is_some()
         {
             ctx.request_repaint();
-        } else if self
-            .state
-            .scheduled_tasks
-            .iter()
-            .any(|t| t.state == ScheduledTaskState::Active)
-        {
-            ctx.request_repaint_after(Duration::from_secs(15));
+        } else {
+            // Smooth ~30fps animation for the colorful black hole logo icon
+            ctx.request_repaint_after(Duration::from_millis(33));
         }
 
         render_top_bar_wrapper(self, ctx);
