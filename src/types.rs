@@ -67,6 +67,128 @@ impl ProviderKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThinkingLevel {
+    Low,
+    Medium,
+    High,
+    Extra,
+}
+
+impl Default for ThinkingLevel {
+    fn default() -> Self {
+        ThinkingLevel::Medium
+    }
+}
+
+impl ThinkingLevel {
+    pub fn label(&self) -> &'static str {
+        match self {
+            ThinkingLevel::Low => "Low",
+            ThinkingLevel::Medium => "Medium",
+            ThinkingLevel::High => "High",
+            ThinkingLevel::Extra => "Extra",
+        }
+    }
+
+    pub fn api_value(&self) -> &'static str {
+        match self {
+            ThinkingLevel::Low => "low",
+            ThinkingLevel::Medium => "medium",
+            ThinkingLevel::High => "high",
+            ThinkingLevel::Extra => "xhigh",
+        }
+    }
+
+    pub fn index(&self) -> usize {
+        match self {
+            ThinkingLevel::Low => 0,
+            ThinkingLevel::Medium => 1,
+            ThinkingLevel::High => 2,
+            ThinkingLevel::Extra => 3,
+        }
+    }
+
+    pub fn from_index(i: usize) -> Self {
+        match i {
+            0 => ThinkingLevel::Low,
+            1 => ThinkingLevel::Medium,
+            2 => ThinkingLevel::High,
+            _ => ThinkingLevel::Extra,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ModelOption {
+    pub id: &'static str,
+    pub display_name: &'static str,
+    pub provider: ProviderKind,
+    pub is_new: bool,
+    pub default_thinking: ThinkingLevel,
+}
+
+pub fn catalog_models() -> &'static [ModelOption] {
+    &[
+        ModelOption {
+            id: "gemini-4-neon",
+            display_name: "Gemini Neon",
+            provider: ProviderKind::Gemini,
+            is_new: true,
+            default_thinking: ThinkingLevel::High,
+        },
+        ModelOption {
+            id: "gemini-4-carbon",
+            display_name: "Gemini Carbon",
+            provider: ProviderKind::Gemini,
+            is_new: true,
+            default_thinking: ThinkingLevel::Medium,
+        },
+        ModelOption {
+            id: "gemini-helium",
+            display_name: "Gemini Helium",
+            provider: ProviderKind::Gemini,
+            is_new: true,
+            default_thinking: ThinkingLevel::Medium,
+        },
+        ModelOption {
+            id: "gemini-4-hydrogen",
+            display_name: "Gemini Hydrogen",
+            provider: ProviderKind::Gemini,
+            is_new: false,
+            default_thinking: ThinkingLevel::High,
+        },
+        ModelOption {
+            id: "gemini-3.5-flash-lite",
+            display_name: "Gemini 3.5 Flash-Lite",
+            provider: ProviderKind::Gemini,
+            is_new: false,
+            default_thinking: ThinkingLevel::Low,
+        },
+        ModelOption {
+            id: "claude-opus-5-5",
+            display_name: "Claude Opus 5.5",
+            provider: ProviderKind::Anthropic,
+            is_new: false,
+            default_thinking: ThinkingLevel::Medium,
+        },
+        ModelOption {
+            id: "claude-3-7-sonnet-latest",
+            display_name: "Claude 3.7 Sonnet",
+            provider: ProviderKind::Anthropic,
+            is_new: false,
+            default_thinking: ThinkingLevel::Medium,
+        },
+        ModelOption {
+            id: "gpt-4o",
+            display_name: "GPT-4o",
+            provider: ProviderKind::OpenAiCompatible,
+            is_new: false,
+            default_thinking: ThinkingLevel::Medium,
+        },
+    ]
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderConfig {
     pub kind: ProviderKind,
@@ -75,17 +197,20 @@ pub struct ProviderConfig {
     pub api_key: String,
     pub temperature: f32,
     pub max_tool_rounds: usize,
+    #[serde(default)]
+    pub thinking_level: ThinkingLevel,
 }
 
 impl Default for ProviderConfig {
     fn default() -> Self {
         Self {
-            kind: ProviderKind::OpenAiCompatible,
-            base_url: ProviderKind::OpenAiCompatible.default_base_url().to_string(),
-            model: ProviderKind::OpenAiCompatible.default_model().to_string(),
+            kind: ProviderKind::Gemini,
+            base_url: ProviderKind::Gemini.default_base_url().to_string(),
+            model: ProviderKind::Gemini.default_model().to_string(),
             api_key: String::new(),
             temperature: 0.2,
             max_tool_rounds: 8,
+            thinking_level: ThinkingLevel::High,
         }
     }
 }

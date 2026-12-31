@@ -4,16 +4,16 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
 use chrono::Utc;
-use eframe::egui::{self, Color32, FontId, RichText, Rounding, Stroke, Vec2};
+use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Rounding, Sense, Stroke, Vec2};
 use uuid::Uuid;
 
-use crate::provider::run_agent_turn;
+use crate::provider::{fetch_available_models, run_agent_turn};
 use crate::skills::{build_active_skills_prompt, load_skills};
 use crate::store::{load_state, save_state};
 use crate::tools::{run_shell_command, unified_diff};
 use crate::types::{
-    AgentEvent, AppStateData, Artifact, ChatMessage, ProviderKind, Role, Session, SkillInfo,
-    StepStatus,
+    catalog_models, AgentEvent, AppStateData, Artifact, ChatMessage, ProviderKind, Role, Session,
+    SkillInfo, StepStatus, ThinkingLevel,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +58,13 @@ pub struct OrbitApp {
     // Skills filter
     skill_filter: String,
     preview_skill_idx: Option<usize>,
+
+    // Inline model selector popover & live model list
+    show_model_menu: bool,
+    show_usage_window: bool,
+    fetched_models: Vec<String>,
+    model_fetch_status: Option<String>,
+    model_fetch_rx: Option<Receiver<Result<Vec<String>, String>>>,
 }
 
 impl OrbitApp {
@@ -93,6 +100,11 @@ impl OrbitApp {
             terminal_log: Vec::new(),
             skill_filter: String::new(),
             preview_skill_idx: None,
+            show_model_menu: false,
+            show_usage_window: false,
+            fetched_models: Vec::new(),
+            model_fetch_status: None,
+            model_fetch_rx: None,
         }
     }
 
@@ -256,6 +268,51 @@ impl OrbitApp {
         }
     }
 
+    fn trigger_model_fetch(&mut self) {
+        if self.model_fetch_rx.is_some() {
+            return;
+        }
+        let cfg = self.state.provider.clone();
+        let (tx, rx) = mpsc::channel();
+        self.model_fetch_rx = Some(rx);
+        self.model_fetch_status = Some("Actualizando...".to_string());
+        thread::spawn(move || {
+            let res = fetch_available_models(&cfg);
+            let _ = tx.send(res);
+        });
+    }
+
+    fn poll_model_fetch(&mut self) {
+        let result = self
+            .model_fetch_rx
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok());
+        if let Some(res) = result {
+            self.model_fetch_rx = None;
+            match res {
+                Ok(models) => {
+                    let count = models.len();
+                    self.fetched_models = models;
+                    self.model_fetch_status = Some(format!("{count} detectados"));
+                }
+                Err(e) => {
+                    self.model_fetch_status = Some(e);
+                }
+            }
+        }
+    }
+
+    fn current_model_display_name(&self) -> String {
+        if let Some(opt) = catalog_models()
+            .iter()
+            .find(|m| m.id == self.state.provider.model)
+        {
+            opt.display_name.to_string()
+        } else {
+            self.state.provider.model.clone()
+        }
+    }
+
     fn render_top_bar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("top_bar")
             .exact_height(46.0)
@@ -296,16 +353,37 @@ impl OrbitApp {
                         if ui.button("⚙ Ajustes").clicked() {
                             self.show_settings = !self.show_settings;
                         }
-                        let provider_label = format!(
-                            "{} · {}",
-                            self.state.provider.kind.label(),
-                            self.state.provider.model
+                        let model_pill = format!(
+                            "✦ {} · {} ▾",
+                            self.current_model_display_name(),
+                            self.state.provider.thinking_level.label()
                         );
-                        ui.label(
-                            RichText::new(provider_label)
+                        let pill_btn = egui::Button::new(
+                            RichText::new(model_pill)
                                 .size(12.0)
-                                .color(Color32::from_rgb(150, 210, 175)),
-                        );
+                                .color(Color32::from_rgb(130, 225, 175)),
+                        )
+                        .fill(if self.show_model_menu {
+                            Color32::from_rgb(24, 58, 42)
+                        } else {
+                            Color32::from_rgb(26, 31, 40)
+                        })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if self.show_model_menu {
+                                Color32::from_rgb(56, 155, 98)
+                            } else {
+                                Color32::from_rgb(52, 60, 74)
+                            },
+                        ))
+                        .rounding(Rounding::same(6.0));
+                        if ui
+                            .add(pill_btn)
+                            .on_hover_text("Cambiar modelo y nivel de razonamiento")
+                            .clicked()
+                        {
+                            self.show_model_menu = !self.show_model_menu;
+                        }
                         ui.separator();
                         let status_color = if self.is_busy {
                             Color32::from_rgb(255, 205, 95)
@@ -762,6 +840,43 @@ impl OrbitApp {
 
             ui.separator();
             ui.horizontal(|ui| {
+                let model_btn_text = format!(
+                    "✦ {}  {} ▾",
+                    self.current_model_display_name(),
+                    self.state.provider.thinking_level.label()
+                );
+                let btn = egui::Button::new(
+                    RichText::new(model_btn_text)
+                        .size(11.5)
+                        .color(Color32::from_rgb(130, 225, 175)),
+                )
+                .fill(if self.show_model_menu {
+                    Color32::from_rgb(20, 52, 38)
+                } else {
+                    Color32::from_rgb(22, 26, 34)
+                })
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    if self.show_model_menu {
+                        Color32::from_rgb(56, 155, 98)
+                    } else {
+                        Color32::from_rgb(48, 56, 70)
+                    },
+                ))
+                .rounding(Rounding::same(6.0));
+                if ui.add(btn).clicked() {
+                    self.show_model_menu = !self.show_model_menu;
+                }
+                if let Some(status) = &self.model_fetch_status {
+                    ui.label(
+                        RichText::new(status)
+                            .size(10.5)
+                            .color(Color32::from_gray(140)),
+                    );
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
                 let text_edit = egui::TextEdit::multiline(&mut self.prompt_input)
                     .hint_text("Escribe tu instrucción (o /ls, /read archivo, /search texto, /run cmd)...")
                     .desired_rows(3)
@@ -779,6 +894,420 @@ impl OrbitApp {
                 }
             });
         });
+    }
+
+    fn render_model_menu(&mut self, ctx: &egui::Context) {
+        if !self.show_model_menu {
+            return;
+        }
+
+        let mut close_menu = false;
+        let mut open_usage = false;
+        let mut trigger_refresh = false;
+        let mut selected_choice: Option<(ProviderKind, String, Option<ThinkingLevel>)> = None;
+
+        let panel_frame = egui::Frame::none()
+            .fill(Color32::from_rgb(18, 20, 26))
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(46, 52, 66)))
+            .rounding(Rounding::same(12.0))
+            .inner_margin(egui::Margin::same(12.0));
+
+        egui::Window::new("model_selector_popover")
+            .title_bar(false)
+            .resizable(false)
+            .collapsible(false)
+            .frame(panel_frame)
+            .default_width(340.0)
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -120.0))
+            .show(ctx, |ui| {
+                ui.set_min_width(328.0);
+
+                // Header: Modelo + refresh button
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Modelo")
+                            .size(13.0)
+                            .strong()
+                            .color(Color32::from_gray(205)),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button("×")
+                            .on_hover_text("Cerrar")
+                            .clicked()
+                        {
+                            close_menu = true;
+                        }
+                        let is_fetching = self.model_fetch_rx.is_some();
+                        let refresh_label = if is_fetching { "…" } else { "↻" };
+                        if ui
+                            .add_enabled(!is_fetching, egui::Button::new(refresh_label).small())
+                            .on_hover_text("Actualizar modelos desde tu API")
+                            .clicked()
+                        {
+                            trigger_refresh = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+
+                // Catalog model rows
+                egui::ScrollArea::vertical()
+                    .max_height(265.0)
+                    .show(ui, |ui| {
+                        for opt in catalog_models() {
+                            let is_active = self.state.provider.model == opt.id
+                                && self.state.provider.kind == opt.provider;
+                            let row_fill = if is_active {
+                                Color32::from_rgb(16, 46, 33)
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            let row_stroke = if is_active {
+                                Stroke::new(1.2_f32, Color32::from_rgb(50, 152, 92))
+                            } else {
+                                Stroke::NONE
+                            };
+
+                            let (icon, icon_color) = match opt.provider {
+                                ProviderKind::Gemini => ("✦", Color32::from_rgb(76, 198, 224)),
+                                ProviderKind::Anthropic => ("✴", Color32::from_rgb(232, 138, 102)),
+                                ProviderKind::OpenAiCompatible | ProviderKind::Ollama => {
+                                    ("◎", Color32::from_rgb(168, 185, 220))
+                                }
+                            };
+
+                            let frame_resp = egui::Frame::none()
+                                .fill(row_fill)
+                                .stroke(row_stroke)
+                                .rounding(Rounding::same(8.0))
+                                .inner_margin(egui::Margin::symmetric(10.0, 7.0))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(icon).size(14.0).color(icon_color));
+                                        ui.label(
+                                            RichText::new(opt.display_name)
+                                                .size(13.0)
+                                                .color(Color32::from_gray(236)),
+                                        );
+                                        let lvl_text = if is_active {
+                                            self.state.provider.thinking_level.label()
+                                        } else {
+                                            opt.default_thinking.label()
+                                        };
+                                        ui.label(
+                                            RichText::new(lvl_text)
+                                                .size(12.5)
+                                                .strong()
+                                                .color(Color32::from_rgb(78, 208, 128)),
+                                        );
+                                        if opt.is_new {
+                                            egui::Frame::none()
+                                                .fill(Color32::from_rgb(30, 34, 42))
+                                                .stroke(Stroke::new(
+                                                    1.0_f32,
+                                                    Color32::from_rgb(66, 74, 88),
+                                                ))
+                                                .rounding(Rounding::same(10.0))
+                                                .inner_margin(egui::Margin::symmetric(6.0, 1.0))
+                                                .show(ui, |ui| {
+                                                    ui.label(
+                                                        RichText::new("Nuevo")
+                                                            .size(10.5)
+                                                            .color(Color32::from_gray(190)),
+                                                    );
+                                                });
+                                        }
+                                        if is_active {
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new("✓")
+                                                            .size(13.0)
+                                                            .strong()
+                                                            .color(Color32::from_rgb(
+                                                                120, 232, 160,
+                                                            )),
+                                                    );
+                                                },
+                                            );
+                                        }
+                                    });
+                                });
+
+                            let click = ui.interact(
+                                frame_resp.response.rect,
+                                ui.id().with(opt.id),
+                                Sense::click(),
+                            );
+                            if click.hovered() && !is_active {
+                                ui.painter().rect_stroke(
+                                    frame_resp.response.rect,
+                                    Rounding::same(8.0),
+                                    Stroke::new(1.0_f32, Color32::from_rgb(70, 78, 94)),
+                                );
+                            }
+                            if click.clicked() {
+                                selected_choice = Some((
+                                    opt.provider,
+                                    opt.id.to_string(),
+                                    Some(opt.default_thinking),
+                                ));
+                            }
+                        }
+
+                        // Extra models detected via live API refresh
+                        let extras: Vec<String> = self
+                            .fetched_models
+                            .iter()
+                            .filter(|id| !catalog_models().iter().any(|m| m.id == id.as_str()))
+                            .cloned()
+                            .collect();
+                        if !extras.is_empty() {
+                            ui.add_space(6.0);
+                            ui.separator();
+                            ui.label(
+                                RichText::new("Detectados en tu API")
+                                    .size(11.0)
+                                    .color(Color32::from_gray(150)),
+                            );
+                            for id in extras {
+                                let is_active = self.state.provider.model == id;
+                                if ui.selectable_label(is_active, &id).clicked() {
+                                    selected_choice =
+                                        Some((self.state.provider.kind, id, None));
+                                }
+                            }
+                        }
+                    });
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(4.0);
+
+                // Reasoning level header + custom gradient slider
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Nivel de razonamiento")
+                            .size(12.5)
+                            .strong()
+                            .color(Color32::from_gray(220)),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(self.state.provider.thinking_level.label())
+                                .size(12.5)
+                                .strong()
+                                .color(Color32::from_rgb(96, 168, 255)),
+                        );
+                    });
+                });
+                ui.add_space(4.0);
+
+                let old_lvl = self.state.provider.thinking_level;
+                self.render_reasoning_slider(ui);
+                if self.state.provider.thinking_level != old_lvl {
+                    self.persist();
+                }
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(2.0);
+
+                // Footer: Ver uso >
+                let usage_resp = ui.add(
+                    egui::Button::new(
+                        RichText::new("◔ Ver uso")
+                            .size(12.5)
+                            .color(Color32::from_gray(205)),
+                    )
+                    .fill(Color32::TRANSPARENT)
+                    .min_size(Vec2::new(ui.available_width(), 24.0)),
+                );
+                if usage_resp.clicked() {
+                    open_usage = true;
+                }
+            });
+
+        if let Some((provider, model_id, default_lvl)) = selected_choice {
+            if self.state.provider.kind != provider {
+                self.state.provider.kind = provider;
+                self.state.provider.base_url = provider.default_base_url().to_string();
+            }
+            self.state.provider.model = model_id;
+            if let Some(lvl) = default_lvl {
+                self.state.provider.thinking_level = lvl;
+            }
+            self.persist();
+            self.status_text = format!(
+                "Modelo: {} ({})",
+                self.current_model_display_name(),
+                self.state.provider.thinking_level.label()
+            );
+            self.show_model_menu = false;
+        }
+        if trigger_refresh {
+            self.trigger_model_fetch();
+        }
+        if open_usage {
+            self.show_usage_window = true;
+            self.show_model_menu = false;
+        }
+        if close_menu {
+            self.show_model_menu = false;
+        }
+    }
+
+    fn render_reasoning_slider(&mut self, ui: &mut egui::Ui) {
+        let desired_size = Vec2::new(ui.available_width(), 34.0);
+        let (rect, response) = ui.allocate_exact_size(desired_size, Sense::click_and_drag());
+
+        let track_rect = Rect::from_center_size(
+            rect.center(),
+            Vec2::new(rect.width() - 6.0, 26.0),
+        );
+        let radius = track_rect.height() * 0.5;
+        let step_count = 3.0_f32;
+
+        if (response.clicked() || response.dragged()) && response.interact_pointer_pos().is_some() {
+            let px = response.interact_pointer_pos().unwrap().x;
+            let min_x = track_rect.left() + radius;
+            let max_x = track_rect.right() - radius;
+            let t = ((px - min_x) / (max_x - min_x)).clamp(0.0, 1.0);
+            let idx = (t * step_count).round() as usize;
+            self.state.provider.thinking_level = ThinkingLevel::from_index(idx);
+        }
+
+        let painter = ui.painter();
+        let active_idx = self.state.provider.thinking_level.index();
+        let frac = active_idx as f32 / step_count;
+        let thumb_x =
+            track_rect.left() + radius + frac * (track_rect.width() - track_rect.height());
+
+        // Track background
+        painter.rect_filled(track_rect, Rounding::same(radius), Color32::from_rgb(13, 15, 20));
+        painter.rect_stroke(
+            track_rect,
+            Rounding::same(radius),
+            Stroke::new(1.0_f32, Color32::from_rgb(42, 48, 60)),
+        );
+
+        // Filled cyan -> blue gradient segments
+        let fill_right = (thumb_x + 4.0).min(track_rect.right());
+        let steps = 20;
+        let start_x = track_rect.left();
+        let total_w = (fill_right - start_x).max(0.0);
+        if total_w > 4.0 {
+            let seg_w = total_w / steps as f32;
+            for i in 0..steps {
+                let u = i as f32 / steps as f32;
+                let r = (20.0 + u * 78.0) as u8;
+                let g = (212.0 - u * 54.0) as u8;
+                let b = (196.0 + u * 59.0) as u8;
+                let seg = Rect::from_min_max(
+                    Pos2::new(start_x + i as f32 * seg_w, track_rect.top() + 1.0),
+                    Pos2::new(start_x + (i + 1) as f32 * seg_w + 0.5, track_rect.bottom() - 1.0),
+                );
+                let rnd = if i == 0 {
+                    Rounding {
+                        nw: radius,
+                        sw: radius,
+                        ne: 0.0,
+                        se: 0.0,
+                    }
+                } else if i == steps - 1 {
+                    Rounding {
+                        nw: 0.0,
+                        sw: 0.0,
+                        ne: radius,
+                        se: radius,
+                    }
+                } else {
+                    Rounding::ZERO
+                };
+                painter.rect_filled(seg, rnd, Color32::from_rgb(r, g, b));
+            }
+            // Subtle glow sparkles inside gradient
+            for (fx, fy, sr) in [(0.16, 0.35, 1.5), (0.38, 0.62, 1.2), (0.62, 0.38, 1.7)] {
+                let sx = start_x + total_w * fx;
+                let sy = track_rect.top() + track_rect.height() * fy;
+                if sx < thumb_x - radius {
+                    painter.circle_filled(
+                        Pos2::new(sx, sy),
+                        sr,
+                        Color32::from_rgba_unmultiplied(230, 250, 255, 190),
+                    );
+                }
+            }
+        }
+
+        // Stop dots along the track
+        for i in 0..=3 {
+            let f = i as f32 / step_count;
+            let dx = track_rect.left() + radius + f * (track_rect.width() - track_rect.height());
+            if i > active_idx {
+                painter.circle_filled(
+                    Pos2::new(dx, track_rect.center().y),
+                    2.0,
+                    Color32::from_gray(110),
+                );
+            }
+        }
+
+        // Glowing white circular thumb
+        painter.circle_filled(
+            Pos2::new(thumb_x, track_rect.center().y),
+            radius + 1.5,
+            Color32::from_rgba_unmultiplied(110, 175, 255, 90),
+        );
+        painter.circle_filled(
+            Pos2::new(thumb_x, track_rect.center().y),
+            radius - 1.5,
+            Color32::from_rgb(232, 240, 255),
+        );
+    }
+
+    fn render_usage_window(&mut self, ctx: &egui::Context) {
+        if !self.show_usage_window {
+            return;
+        }
+        let mut open = self.show_usage_window;
+        let session = self.active_session();
+        let msg_count = session.messages.len();
+        let tool_count = session.tool_log.len();
+        let total_chars: usize = session.messages.iter().map(|m| m.content.len()).sum();
+        let est_tokens = total_chars / 4;
+
+        egui::Window::new("Uso de la sesión")
+            .open(&mut open)
+            .resizable(false)
+            .default_width(300.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!("Proveedor: {}", self.state.provider.kind.label()))
+                        .strong(),
+                );
+                ui.label(format!("Modelo activo: {}", self.state.provider.model));
+                ui.label(format!(
+                    "Razonamiento: {}",
+                    self.state.provider.thinking_level.label()
+                ));
+                ui.separator();
+                ui.label(format!("Mensajes en sesión: {msg_count}"));
+                ui.label(format!("Herramientas ejecutadas: {tool_count}"));
+                ui.label(format!("Tokens estimados (historial): ~{est_tokens}"));
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("El consumo real y créditos se facturan en la cuenta de tu API key.")
+                        .size(11.0)
+                        .color(Color32::from_gray(145)),
+                );
+            });
+        if !open {
+            self.show_usage_window = false;
+        }
     }
 
     fn render_settings_window(&mut self, ctx: &egui::Context) {
@@ -844,13 +1373,16 @@ impl OrbitApp {
 impl eframe::App for OrbitApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_agent_events();
-        if self.is_busy {
+        self.poll_model_fetch();
+        if self.is_busy || self.model_fetch_rx.is_some() {
             ctx.request_repaint();
         }
         self.render_top_bar(ctx);
         self.render_left_panel(ctx);
         self.render_right_panel(ctx);
         self.render_center_panel(ctx);
+        self.render_model_menu(ctx);
+        self.render_usage_window(ctx);
         self.render_settings_window(ctx);
     }
 }

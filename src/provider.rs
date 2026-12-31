@@ -366,11 +366,26 @@ fn run_gemini_loop(
             round + 1
         )));
 
+        let supports_thinking = config.model.starts_with("gemini-4")
+            || config.model == "gemini-helium"
+            || config.model.contains("flash-lite");
+
+        let generation_config = if supports_thinking {
+            json!({
+                "temperature": config.temperature,
+                "thinkingConfig": {
+                    "thinkingLevel": config.thinking_level.api_value()
+                }
+            })
+        } else {
+            json!({ "temperature": config.temperature })
+        };
+
         let body = json!({
             "systemInstruction": { "parts": [{ "text": system_prompt }] },
             "contents": contents,
             "tools": tools,
-            "generationConfig": { "temperature": config.temperature }
+            "generationConfig": generation_config
         });
 
         let resp = client
@@ -438,3 +453,78 @@ fn run_gemini_loop(
 
     Err("Se alcanzó el límite máximo de iteraciones de herramientas.".to_string())
 }
+
+pub fn fetch_available_models(config: &ProviderConfig) -> Result<Vec<String>, String> {
+    let client = Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    match config.kind {
+        ProviderKind::Gemini => {
+            if config.api_key.trim().is_empty() {
+                return Err("Falta API key de Gemini".to_string());
+            }
+            let url = format!(
+                "{}/models?key={}",
+                config.base_url.trim_end_matches('/'),
+                config.api_key.trim()
+            );
+            let resp = client.get(&url).send().map_err(|e| format!("Network error: {e}"))?;
+            let status = resp.status();
+            let val: Value = resp
+                .json()
+                .map_err(|e| format!("Invalid JSON ({status}): {e}"))?;
+            if !status.is_success() {
+                return Err(format!("API error ({status})"));
+            }
+            let mut models = Vec::new();
+            if let Some(arr) = val.get("models").and_then(|v| v.as_array()) {
+                for m in arr {
+                    if let Some(name) = m.get("name").and_then(|v| v.as_str()) {
+                        let clean = name.strip_prefix("models/").unwrap_or(name);
+                        if clean.starts_with("gemini") {
+                            models.push(clean.to_string());
+                        }
+                    }
+                }
+            }
+            models.sort();
+            models.dedup();
+            Ok(models)
+        }
+        ProviderKind::OpenAiCompatible | ProviderKind::Ollama => {
+            let url = format!("{}/models", config.base_url.trim_end_matches('/'));
+            let mut req = client.get(&url);
+            if !config.api_key.trim().is_empty() {
+                req = req.bearer_auth(config.api_key.trim());
+            }
+            let resp = req.send().map_err(|e| format!("Network error: {e}"))?;
+            let status = resp.status();
+            let val: Value = resp
+                .json()
+                .map_err(|e| format!("Invalid JSON ({status}): {e}"))?;
+            if !status.is_success() {
+                return Err(format!("API error ({status})"));
+            }
+            let mut models = Vec::new();
+            if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
+                for m in arr {
+                    if let Some(id) = m.get("id").and_then(|v| v.as_str()) {
+                        models.push(id.to_string());
+                    }
+                }
+            }
+            models.sort();
+            models.dedup();
+            Ok(models)
+        }
+        ProviderKind::Anthropic => Ok(config
+            .kind
+            .suggested_models()
+            .iter()
+            .map(|s| s.to_string())
+            .collect()),
+    }
+}
+
