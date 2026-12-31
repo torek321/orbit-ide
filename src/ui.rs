@@ -1183,26 +1183,25 @@ impl OrbitApp {
                                 for msg in &self.active_session().messages {
                                     match msg.role {
                                         Role::User => {
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::TOP),
-                                                |ui| {
-                                                    egui::Frame::none()
-                                                        .fill(p.bg_user_msg)
-                                                        .stroke(Stroke::new(1.0_f32, p.border))
-                                                        .rounding(Rounding::same(12.0))
-                                                        .inner_margin(egui::Margin::symmetric(
-                                                            12.0, 8.0,
-                                                        ))
-                                                        .show(ui, |ui| {
-                                                            ui.set_max_width(col_width * 0.78);
-                                                            ui.label(
-                                                                RichText::new(&msg.content)
-                                                                    .size(13.5)
-                                                                    .color(p.text_primary),
-                                                            );
-                                                        });
-                                                },
-                                            );
+                                            ui.horizontal(|ui| {
+                                                let pad = (col_width * 0.20).max(0.0);
+                                                ui.add_space(pad);
+                                                egui::Frame::none()
+                                                    .fill(p.bg_user_msg)
+                                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                                    .rounding(Rounding::same(12.0))
+                                                    .inner_margin(egui::Margin::symmetric(
+                                                        12.0, 8.0,
+                                                    ))
+                                                    .show(ui, |ui| {
+                                                        ui.set_max_width(col_width - pad - 16.0);
+                                                        ui.label(
+                                                            RichText::new(&msg.content)
+                                                                .size(13.5)
+                                                                .color(p.text_primary),
+                                                        );
+                                                    });
+                                            });
                                         }
                                         Role::Tool => {
                                             egui::Frame::none()
