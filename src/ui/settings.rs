@@ -31,7 +31,7 @@ impl SettingsSection {
         }
         let hay = match self {
             Self::General => "general diseño interfaz cola entrada aplicacion version",
-            Self::Appearance => "aspecto apariencia tema fondo animado gif imagen texto transparencia reducir movimiento",
+            Self::Appearance => "aspecto apariencia tema fondo animado gif mp4 video imagen texto transparencia reducir movimiento espacio planetas saturno agujero negro nebulosa sistema solar meteoros estrellas",
             Self::Shortcuts => "combinaciones teclas atajos enter intro ctrl enviar mensaje",
             Self::Notifications => "notificaciones alertas sonido tareas",
             Self::Models => "modelos proveedor api key streaming temperatura thinking gemini openai anthropic ollama selector tabla periodica clasico prism",
@@ -670,7 +670,7 @@ fn render_appearance_section(app: &mut OrbitApp, ui: &mut egui::Ui, p: &Palette)
 
         row_divider(ui, p);
         ui.label(
-            RichText::new("Imagen o GIF animado local (.png, .jpg, .jpeg, .gif) — también puedes arrastrar el archivo a la ventana:")
+            RichText::new("Imagen, GIF animado o video MP4 local (.png, .jpg, .jpeg, .gif, .mp4, .webm, .mov) — también puedes arrastrar el archivo a la ventana:")
                 .size(11.5)
                 .color(p.text_muted),
         );
@@ -679,7 +679,7 @@ fn render_appearance_section(app: &mut OrbitApp, ui: &mut egui::Ui, p: &Palette)
             let edited = ui
                 .add(
                     egui::TextEdit::singleline(&mut app.state.background.path)
-                        .hint_text("C:\\ruta\\mi_fondo.gif o .png")
+                        .hint_text("C:\\ruta\\mi_fondo.mp4, .gif o .png")
                         .desired_width((ui.available_width() - 210.0).max(160.0)),
                 )
                 .changed();
@@ -694,7 +694,7 @@ fn render_appearance_section(app: &mut OrbitApp, ui: &mut egui::Ui, p: &Palette)
                     app.applied_theme = None;
                     app.persist();
                 } else {
-                    app.status_text = "Pega la ruta o arrastra una imagen/GIF a la ventana".to_string();
+                    app.status_text = "Pega la ruta o arrastra una imagen, GIF o MP4 a la ventana".to_string();
                 }
             }
             if ui.button("Aplicar").clicked() {

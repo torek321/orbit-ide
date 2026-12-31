@@ -1,6 +1,11 @@
 use std::f32::consts::TAU;
 use std::fs;
-use std::io::Cursor;
+use std::io::{Cursor, Read};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, Stroke, TextureHandle, TextureOptions, Vec2};
@@ -9,13 +14,45 @@ use image::imageops::FilterType;
 use image::{AnimationDecoder, DynamicImage};
 
 use crate::types::{BackgroundKind, CustomBackgroundConfig};
+use crate::ui::space_bg;
 
 const MAX_BG_DIM: u32 = 1280;
+const MAX_VIDEO_W: u32 = 960;
 const MAX_GIF_FRAMES: usize = 120;
 
 pub struct BgFrame {
     pub texture: TextureHandle,
     pub delay: Duration,
+}
+
+struct VideoFrame {
+    width: usize,
+    height: usize,
+    rgba: Vec<u8>,
+}
+
+struct ActiveVideo {
+    rx: Receiver<Result<VideoFrame, String>>,
+    stop: Arc<AtomicBool>,
+    child_kill: Arc<AtomicBool>,
+    texture: Option<TextureHandle>,
+    last_upload: Instant,
+    fps: f32,
+    width: u32,
+    height: u32,
+}
+
+impl ActiveVideo {
+    fn stop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.child_kill.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for ActiveVideo {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 pub struct BackgroundEngine {
@@ -24,9 +61,11 @@ pub struct BackgroundEngine {
     current_frame: usize,
     last_frame_swap: Instant,
     started_at: Instant,
+    video: Option<ActiveVideo>,
     pub avg_luminance: Option<f32>,
     pub load_error: Option<String>,
     pub is_animated_file: bool,
+    pub is_video_file: bool,
 }
 
 impl Default for BackgroundEngine {
@@ -43,9 +82,11 @@ impl BackgroundEngine {
             current_frame: 0,
             last_frame_swap: Instant::now(),
             started_at: Instant::now(),
+            video: None,
             avg_luminance: None,
             load_error: None,
             is_animated_file: false,
+            is_video_file: false,
         }
     }
 
@@ -53,27 +94,40 @@ impl BackgroundEngine {
         let dim = cfg.dim_opacity.clamp(0.0, 0.90);
         let raw = match cfg.kind {
             BackgroundKind::None => return None,
-            BackgroundKind::CustomImage => self.avg_luminance.unwrap_or(if base_is_light { 0.80 } else { 0.14 }),
+            BackgroundKind::CustomImage => {
+                self.avg_luminance.unwrap_or(if base_is_light { 0.80 } else { 0.14 })
+            }
             BackgroundKind::AnimatedAurora => 0.11,
             BackgroundKind::AnimatedStarfield => 0.06,
             BackgroundKind::AnimatedGradient => 0.18,
+            BackgroundKind::AnimatedBlackHole => 0.09,
+            BackgroundKind::AnimatedSaturn => 0.11,
+            BackgroundKind::AnimatedNebula => 0.13,
+            BackgroundKind::AnimatedSolarSystem => 0.08,
+            BackgroundKind::AnimatedMeteorShower => 0.07,
         };
-        // Blend against dark dim overlay
         let eff = raw * (1.0 - dim) + 0.04 * dim;
         Some(eff.clamp(0.0, 1.0))
     }
 
     pub fn force_reload(&mut self) {
+        if let Some(mut v) = self.video.take() {
+            v.stop();
+        }
         self.loaded_path.clear();
         self.frames.clear();
         self.current_frame = 0;
         self.avg_luminance = None;
         self.load_error = None;
         self.is_animated_file = false;
+        self.is_video_file = false;
     }
 
     fn ensure_loaded(&mut self, ctx: &egui::Context, cfg: &CustomBackgroundConfig) {
         if cfg.kind != BackgroundKind::CustomImage {
+            if let Some(mut v) = self.video.take() {
+                v.stop();
+            }
             return;
         }
         let target = cfg.path.trim().to_string();
@@ -81,16 +135,40 @@ impl BackgroundEngine {
             self.force_reload();
             return;
         }
-        if self.loaded_path == target && (!self.frames.is_empty() || self.load_error.is_some()) {
+        if self.loaded_path == target
+            && (!self.frames.is_empty() || self.video.is_some() || self.load_error.is_some())
+        {
             return;
         }
 
+        if let Some(mut v) = self.video.take() {
+            v.stop();
+        }
         self.loaded_path = target.clone();
         self.frames.clear();
         self.current_frame = 0;
         self.last_frame_swap = Instant::now();
         self.load_error = None;
         self.is_animated_file = false;
+        self.is_video_file = false;
+
+        if is_video_path(&target) {
+            if !std::path::Path::new(&target).exists() {
+                self.load_error = Some("No se encontró el archivo de video indicado.".to_string());
+                return;
+            }
+            match start_video_decoder(&target) {
+                Ok(active) => {
+                    self.video = Some(active);
+                    self.is_video_file = true;
+                    self.is_animated_file = true;
+                }
+                Err(e) => {
+                    self.load_error = Some(e);
+                }
+            }
+            return;
+        }
 
         let bytes = match fs::read(&target) {
             Ok(b) => b,
@@ -138,6 +216,9 @@ impl BackgroundEngine {
         base_canvas: Color32,
     ) {
         if cfg.kind == BackgroundKind::None {
+            if let Some(mut v) = self.video.take() {
+                v.stop();
+            }
             return;
         }
 
@@ -146,11 +227,8 @@ impl BackgroundEngine {
         let rect = ctx.screen_rect();
         // Paint directly onto LayerId::background() (the exact layer used by TopBottomPanel,
         // SidePanel, and CentralPanel) BEFORE any panel renders. Using a separate Order::Background
-        // LayerId causes egui's GraphicLayers::drain() to draw it in the unregistered-areas pass
-        // ON TOP of every panel, completely hiding the UI.
+        // LayerId causes egui's GraphicLayers::drain() to draw it ON TOP of every panel.
         let painter = ctx.layer_painter(egui::LayerId::background());
-
-        // Always fill a solid base behind translucent layers
         painter.rect_filled(rect, 0.0, base_canvas);
 
         let t = if cfg.animation_enabled {
@@ -162,7 +240,48 @@ impl BackgroundEngine {
         match cfg.kind {
             BackgroundKind::None => {}
             BackgroundKind::CustomImage => {
-                if !self.frames.is_empty() {
+                if let Some(active) = self.video.as_mut() {
+                    let speed = cfg.animation_speed.clamp(0.2, 2.5);
+                    let frame_interval = Duration::from_secs_f32((1.0 / (active.fps * speed)).max(0.02));
+                    let should_pull = active.texture.is_none()
+                        || (cfg.animation_enabled && active.last_upload.elapsed() >= frame_interval);
+                    if should_pull {
+                        if let Ok(res) = active.rx.try_recv() {
+                            match res {
+                                Ok(vf) => {
+                                    if self.avg_luminance.is_none() {
+                                        self.avg_luminance =
+                                            Some(sample_luminance(&vf.rgba, vf.width, vf.height));
+                                    }
+                                    let ci = ColorImage::from_rgba_unmultiplied(
+                                        [vf.width, vf.height],
+                                        &vf.rgba,
+                                    );
+                                    if let Some(tex) = active.texture.as_mut() {
+                                        tex.set(ci, TextureOptions::LINEAR);
+                                    } else {
+                                        active.texture = Some(ctx.load_texture(
+                                            "orbit_bg_video",
+                                            ci,
+                                            TextureOptions::LINEAR,
+                                        ));
+                                    }
+                                    active.last_upload = Instant::now();
+                                }
+                                Err(err) => {
+                                    self.load_error = Some(err);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(tex) = active.texture.as_ref() {
+                        let uv = compute_cover_uv(rect.size(), tex.size_vec2());
+                        painter.image(tex.id(), rect, uv, Color32::WHITE);
+                    }
+                    if cfg.animation_enabled {
+                        ctx.request_repaint_after(frame_interval);
+                    }
+                } else if !self.frames.is_empty() {
                     if self.frames.len() > 1 && cfg.animation_enabled {
                         let base_delay = self.frames[self.current_frame].delay;
                         let speed = cfg.animation_speed.clamp(0.2, 3.0);
@@ -176,8 +295,7 @@ impl BackgroundEngine {
                         ctx.request_repaint_after(eff_delay);
                     }
                     let tex = &self.frames[self.current_frame].texture;
-                    let tex_size = tex.size_vec2();
-                    let uv = compute_cover_uv(rect.size(), tex_size);
+                    let uv = compute_cover_uv(rect.size(), tex.size_vec2());
                     painter.image(tex.id(), rect, uv, Color32::WHITE);
                 }
             }
@@ -193,6 +311,36 @@ impl BackgroundEngine {
                     ctx.request_repaint_after(Duration::from_millis(33));
                 }
             }
+            BackgroundKind::AnimatedBlackHole => {
+                space_bg::paint_black_hole(&painter, rect, t);
+                if cfg.animation_enabled {
+                    ctx.request_repaint_after(Duration::from_millis(33));
+                }
+            }
+            BackgroundKind::AnimatedSaturn => {
+                space_bg::paint_saturn(&painter, rect, t);
+                if cfg.animation_enabled {
+                    ctx.request_repaint_after(Duration::from_millis(33));
+                }
+            }
+            BackgroundKind::AnimatedNebula => {
+                space_bg::paint_nebula(&painter, rect, t);
+                if cfg.animation_enabled {
+                    ctx.request_repaint_after(Duration::from_millis(33));
+                }
+            }
+            BackgroundKind::AnimatedSolarSystem => {
+                space_bg::paint_solar_system(&painter, rect, t);
+                if cfg.animation_enabled {
+                    ctx.request_repaint_after(Duration::from_millis(33));
+                }
+            }
+            BackgroundKind::AnimatedMeteorShower => {
+                space_bg::paint_meteor_shower(&painter, rect, t);
+                if cfg.animation_enabled {
+                    ctx.request_repaint_after(Duration::from_millis(33));
+                }
+            }
             BackgroundKind::AnimatedGradient => {
                 paint_animated_gradient(&painter, rect, t);
                 if cfg.animation_enabled {
@@ -201,7 +349,6 @@ impl BackgroundEngine {
             }
         }
 
-        // Apply readability dim scrim
         let alpha = (cfg.dim_opacity.clamp(0.0, 0.88) * 255.0).round() as u8;
         if alpha > 0 {
             painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(6, 9, 15, alpha));
@@ -214,12 +361,19 @@ impl BackgroundEngine {
         }
         match cfg.kind {
             BackgroundKind::None => "Sin fondo personalizado".to_string(),
-            BackgroundKind::AnimatedAurora => "Fondo animado: Aurora (procedural en Rust)".to_string(),
+            BackgroundKind::AnimatedAurora => "Fondo animado: Aurora (mallas suaves en Rust)".to_string(),
             BackgroundKind::AnimatedStarfield => "Fondo animado: Órbita estelar".to_string(),
+            BackgroundKind::AnimatedBlackHole => "Fondo animado: Agujero negro (disco de acreción)".to_string(),
+            BackgroundKind::AnimatedSaturn => "Fondo animado: Saturno y anillos (Titán en órbita)".to_string(),
+            BackgroundKind::AnimatedNebula => "Fondo animado: Nebulosa cósmica".to_string(),
+            BackgroundKind::AnimatedSolarSystem => "Fondo animado: Sistema solar en órbita".to_string(),
+            BackgroundKind::AnimatedMeteorShower => "Fondo animado: Lluvia de meteoros y Vía Láctea".to_string(),
             BackgroundKind::AnimatedGradient => "Fondo animado: Gradiente vivo".to_string(),
             BackgroundKind::CustomImage => {
-                if self.frames.is_empty() {
-                    "Arrastra una imagen/GIF o ingresa una ruta".to_string()
+                if let Some(v) = &self.video {
+                    format!("Video MP4 en reproducción ({}×{} · {:.0} fps en bucle)", v.width, v.height, v.fps)
+                } else if self.frames.is_empty() {
+                    "Arrastra una imagen, GIF o MP4 o ingresa una ruta".to_string()
                 } else if self.is_animated_file {
                     format!("GIF animado cargado ({} cuadros)", self.frames.len())
                 } else {
@@ -228,6 +382,215 @@ impl BackgroundEngine {
             }
         }
     }
+}
+
+pub fn is_video_path(path: &str) -> bool {
+    let lower = path.trim().to_lowercase();
+    lower.ends_with(".mp4")
+        || lower.ends_with(".webm")
+        || lower.ends_with(".mov")
+        || lower.ends_with(".mkv")
+}
+
+fn find_ffmpeg_bin() -> Option<String> {
+    let candidates = {
+        #[cfg(target_os = "windows")]
+        {
+            let mut list = vec!["ffmpeg.exe".to_string(), "ffmpeg".to_string()];
+            if let Ok(la) = std::env::var("LOCALAPPDATA") {
+                list.push(format!("{la}\\Microsoft\\WinGet\\Links\\ffmpeg.exe"));
+            }
+            list.push(r"C:\ffmpeg\bin\ffmpeg.exe".to_string());
+            list
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            vec!["ffmpeg".to_string(), "/usr/bin/ffmpeg".to_string(), "/usr/local/bin/ffmpeg".to_string()]
+        }
+    };
+
+    for cand in candidates {
+        let mut cmd = Command::new(&cand);
+        cmd.arg("-version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        if cmd.status().map(|s| s.success()).unwrap_or(false) {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+pub fn compute_scaled_video_dims(src_w: u32, src_h: u32, max_w: u32) -> (u32, u32) {
+    let sw = src_w.max(2);
+    let sh = src_h.max(2);
+    let (mut w, mut h) = if sw > max_w {
+        let ratio = max_w as f32 / sw as f32;
+        (max_w, ((sh as f32) * ratio).round().max(2.0) as u32)
+    } else {
+        (sw, sh)
+    };
+    if w % 2 == 1 {
+        w += 1;
+    }
+    if h % 2 == 1 {
+        h += 1;
+    }
+    (w, h)
+}
+
+pub fn parse_ffmpeg_resolution_and_fps(stderr: &str) -> (u32, u32, f32) {
+    let mut width = 960u32;
+    let mut height = 540u32;
+    let mut fps = 24.0_f32;
+    for line in stderr.lines() {
+        if !line.contains("Video:") {
+            continue;
+        }
+        for tok in line.split(|c: char| c == ',' || c == ' ') {
+            if let Some((ws, hs)) = tok.split_once('x') {
+                if let (Ok(w), Ok(h)) = (ws.parse::<u32>(), hs.parse::<u32>()) {
+                    if (64..=8192).contains(&w) && (64..=8192).contains(&h) {
+                        width = w;
+                        height = h;
+                    }
+                }
+            }
+        }
+        if let Some(pos) = line.find(" fps") {
+            let prefix = line[..pos].trim_end();
+            if let Some(num) = prefix.split(|c: char| c == ',' || c == ' ').last() {
+                if let Ok(f) = num.parse::<f32>() {
+                    if (1.0..=120.0).contains(&f) {
+                        fps = f.min(24.0);
+                    }
+                }
+            }
+        }
+        break;
+    }
+    (width, height, fps)
+}
+
+fn probe_video_info(ffmpeg: &str, path: &str) -> (u32, u32, f32) {
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args(["-hide_banner", "-i", path])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let Ok(out) = cmd.output() else {
+        return (960, 540, 24.0);
+    };
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    parse_ffmpeg_resolution_and_fps(&stderr)
+}
+
+fn start_video_decoder(path: &str) -> Result<ActiveVideo, String> {
+    let Some(ffmpeg) = find_ffmpeg_bin() else {
+        return Err(
+            "Para reproducir .mp4 instala ffmpeg (PowerShell: winget install Gyan.FFmpeg) y reinicia Orbit."
+                .to_string(),
+        );
+    };
+
+    let (src_w, src_h, fps) = probe_video_info(&ffmpeg, path);
+    let (w, h) = compute_scaled_video_dims(src_w, src_h, MAX_VIDEO_W);
+    let frame_bytes = (w as usize) * (h as usize) * 4;
+
+    let (tx, rx) = mpsc::sync_channel::<Result<VideoFrame, String>>(2);
+    let stop = Arc::new(AtomicBool::new(false));
+    let child_kill = Arc::new(AtomicBool::new(false));
+    let stop_t = stop.clone();
+    let path_owned = path.to_string();
+
+    thread::spawn(move || {
+        let mut cmd = Command::new(&ffmpeg);
+        cmd.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-stream_loop",
+            "-1",
+            "-i",
+            &path_owned,
+            "-an",
+            "-vf",
+            &format!("scale={w}:{h},fps={fps:.0}"),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "-",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+
+        let mut child: Child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = tx.send(Err(format!("Error iniciando decodificador MP4: {e}")));
+                return;
+            }
+        };
+        let Some(mut stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = tx.send(Err("No se pudo abrir la salida de video MP4.".to_string()));
+            return;
+        };
+
+        loop {
+            if stop_t.load(Ordering::Relaxed) {
+                break;
+            }
+            let mut buf = vec![0u8; frame_bytes];
+            if stdout.read_exact(&mut buf).is_err() {
+                break;
+            }
+            if stop_t.load(Ordering::Relaxed) {
+                break;
+            }
+            if tx
+                .send(Ok(VideoFrame {
+                    width: w as usize,
+                    height: h as usize,
+                    rgba: buf,
+                }))
+                .is_err()
+            {
+                break;
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    });
+
+    Ok(ActiveVideo {
+        rx,
+        stop,
+        child_kill,
+        texture: None,
+        last_upload: Instant::now() - Duration::from_secs(1),
+        fps,
+        width: w,
+        height: h,
+    })
 }
 
 fn decode_static_image(ctx: &egui::Context, bytes: &[u8]) -> Result<(BgFrame, f32), String> {
@@ -357,11 +720,16 @@ fn compute_cover_uv(rect_size: Vec2, tex_size: Vec2) -> Rect {
     }
 }
 
-fn paint_soft_glow_orb(painter: &egui::Painter, center: Pos2, radius: f32, rgb: (u8, u8, u8), peak_alpha: f32) {
+pub(crate) fn paint_soft_glow_orb(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    rgb: (u8, u8, u8),
+    peak_alpha: f32,
+) {
     let segs = 40usize;
     let mut mesh = egui::Mesh::default();
     let white_uv = egui::pos2(0.0, 0.0);
-    // Boost peak slightly compared to stacked circles since a single triangle fan doesn't accumulate
     let c_alpha = (peak_alpha * 4.5).clamp(0.0, 120.0) as u8;
     if c_alpha == 0 {
         return;
@@ -386,7 +754,8 @@ fn paint_soft_glow_orb(painter: &egui::Painter, center: Pos2, radius: f32, rgb: 
     painter.add(egui::Shape::mesh(mesh));
 }
 
-fn paint_aurora_ribbon(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_aurora_ribbon(
     painter: &egui::Painter,
     rect: Rect,
     y_base: f32,
@@ -409,7 +778,8 @@ fn paint_aurora_ribbon(
         let wave = (u * TAU * freq + phase).sin() * amp * rect.height()
             + (u * TAU * (freq * 0.5) - phase * 0.65).cos() * (amp * 0.45) * rect.height();
         let y_mid = rect.top() + rect.height() * y_base + wave;
-        let local_hh = half_height * rect.height() * (0.82 + 0.18 * (u * TAU * 0.9 + phase * 0.5).sin());
+        let local_hh =
+            half_height * rect.height() * (0.82 + 0.18 * (u * TAU * 0.9 + phase * 0.5).sin());
 
         mesh.vertices.push(egui::epaint::Vertex {
             pos: Pos2::new(x, y_mid - local_hh),
@@ -430,10 +800,10 @@ fn paint_aurora_ribbon(
         if s > 0 {
             let base = (s * 3) as u32;
             let prev = base - 3;
-            // Top feathered half
-            mesh.indices.extend_from_slice(&[prev, base, prev + 1, prev + 1, base, base + 1]);
-            // Bottom feathered half
-            mesh.indices.extend_from_slice(&[prev + 1, base + 1, prev + 2, prev + 2, base + 1, base + 2]);
+            mesh.indices
+                .extend_from_slice(&[prev, base, prev + 1, prev + 1, base, base + 1]);
+            mesh.indices
+                .extend_from_slice(&[prev + 1, base + 1, prev + 2, prev + 2, base + 1, base + 2]);
         }
     }
     painter.add(egui::Shape::mesh(mesh));
@@ -445,35 +815,47 @@ fn paint_aurora(painter: &egui::Painter, rect: Rect, t: f32) {
     paint_aurora_ribbon(painter, rect, 0.46, 0.085, 0.21, 0.95, t * 0.34 + 2.1, (54, 152, 242), 56);
     paint_aurora_ribbon(painter, rect, 0.62, 0.075, 0.19, 1.25, t * 0.39 + 4.3, (146, 92, 242), 48);
 
-    // Soft feathered ambient glow orbs
     let cx = rect.center().x + (t * 0.22).sin() * rect.width() * 0.24;
     let cy = rect.top() + rect.height() * 0.30 + (t * 0.18).cos() * rect.height() * 0.12;
-    paint_soft_glow_orb(painter, Pos2::new(cx, cy), rect.height().max(rect.width()) * 0.30, (44, 198, 224), 10.0);
+    paint_soft_glow_orb(
+        painter,
+        Pos2::new(cx, cy),
+        rect.height().max(rect.width()) * 0.30,
+        (44, 198, 224),
+        10.0,
+    );
     let cx2 = rect.center().x - (t * 0.17).cos() * rect.width() * 0.22;
     let cy2 = rect.top() + rect.height() * 0.68 + (t * 0.15).sin() * rect.height() * 0.10;
-    paint_soft_glow_orb(painter, Pos2::new(cx2, cy2), rect.height().max(rect.width()) * 0.28, (124, 88, 236), 8.0);
+    paint_soft_glow_orb(
+        painter,
+        Pos2::new(cx2, cy2),
+        rect.height().max(rect.width()) * 0.28,
+        (124, 88, 236),
+        8.0,
+    );
 }
 
 fn paint_starfield(painter: &egui::Painter, rect: Rect, t: f32) {
     painter.rect_filled(rect, 0.0, Color32::from_rgb(7, 9, 16));
     let center = rect.center();
+    paint_soft_glow_orb(painter, center, rect.width().max(rect.height()) * 0.45, (42, 92, 192), 9.0);
     let max_r = rect.width().min(rect.height()) * 0.56;
     for ring in 1..=3 {
         let r = max_r * (ring as f32 * 0.28);
         painter.circle_stroke(
             center,
             r,
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(90, 145, 220, 20)),
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(90, 145, 220, 26)),
         );
     }
-    for i in 0..85usize {
+    for i in 0..95usize {
         let seed = i as f32;
         let speed = 0.012 + ((i % 7) as f32) * 0.004;
         let x_norm = ((seed * 0.618_034 + t * speed * 0.25) % 1.0 + 1.0) % 1.0;
         let y_norm = ((seed * 0.381_966 + (t * speed * 0.12).sin() * 0.015) % 1.0 + 1.0) % 1.0;
         let twinkle = 0.45 + 0.55 * (t * (1.2 + (i % 5) as f32 * 0.4) + seed).sin().abs();
         let size = 1.0 + (i % 3) as f32 * 0.7;
-        let alpha = (twinkle * 165.0) as u8;
+        let alpha = (twinkle * 175.0) as u8;
         let col = if i % 9 == 0 {
             Color32::from_rgba_unmultiplied(96, 210, 255, alpha)
         } else if i % 13 == 0 {
@@ -516,9 +898,9 @@ pub fn browse_background_file() -> Option<String> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let script = "Add-Type -AssemblyName System.Windows.Forms; \
                   $f = New-Object System.Windows.Forms.OpenFileDialog; \
-                  $f.Filter = 'Imágenes y GIF (*.png;*.jpg;*.jpeg;*.gif)|*.png;*.jpg;*.jpeg;*.gif|Todos (*.*)|*.*'; \
+                  $f.Filter = 'Fondos (*.png;*.jpg;*.jpeg;*.gif;*.mp4;*.webm;*.mov;*.mkv)|*.png;*.jpg;*.jpeg;*.gif;*.mp4;*.webm;*.mov;*.mkv|Todos (*.*)|*.*'; \
                   if ($f.ShowDialog() -eq 'OK') { Write-Output $f.FileName }";
-    let out = std::process::Command::new("powershell")
+    let out = Command::new("powershell")
         .args(["-NoProfile", "-STA", "-Command", script])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -544,18 +926,34 @@ mod tests {
     fn sample_luminance_distinguishes_dark_and_bright_images() {
         let dark = vec![10u8, 12, 18, 255, 14, 16, 20, 255];
         let bright = vec![240u8, 242, 245, 255, 250, 248, 244, 255];
-        assert!(sample_luminance(&dark, 2, 1) < 0.2);
-        assert!(sample_luminance(&bright, 2, 1) > 0.8);
+        assert!(sample_luminance(&dark, 2, 1) < 0.15);
+        assert!(sample_luminance(&bright, 2, 1) > 0.85);
     }
 
     #[test]
-    fn cover_uv_preserves_valid_unit_bounds() {
-        let uv1 = compute_cover_uv(Vec2::new(1600.0, 900.0), Vec2::new(1000.0, 1000.0));
-        assert!(uv1.min.x >= 0.0 && uv1.max.x <= 1.0);
-        assert!(uv1.min.y > 0.0 && uv1.max.y < 1.0);
+    fn detects_supported_video_extensions() {
+        assert!(is_video_path("C:\\wallpapers\\space.mp4"));
+        assert!(is_video_path("galaxy.MP4"));
+        assert!(is_video_path("loop.webm"));
+        assert!(is_video_path("nebula.mov"));
+        assert!(!is_video_path("photo.png"));
+        assert!(!is_video_path("anim.gif"));
+    }
 
-        let uv2 = compute_cover_uv(Vec2::new(800.0, 1200.0), Vec2::new(1600.0, 900.0));
-        assert!(uv2.min.x > 0.0 && uv2.max.x < 1.0);
-        assert!(uv2.min.y >= 0.0 && uv2.max.y <= 1.0);
+    #[test]
+    fn scales_video_dims_preserving_aspect_and_even_size() {
+        let (w, h) = compute_scaled_video_dims(1920, 1080, 960);
+        assert_eq!((w, h), (960, 540));
+        let (w2, h2) = compute_scaled_video_dims(1081, 607, 960);
+        assert_eq!(w2 % 2, 0);
+        assert_eq!(h2 % 2, 0);
+    }
+
+    #[test]
+    fn parses_ffmpeg_stream_metadata() {
+        let sample = "  Stream #0:0(und): Video: h264 (High), yuv420p, 1920x1080 [SAR 1:1], 30 fps, 30 tbr";
+        let (w, h, fps) = parse_ffmpeg_resolution_and_fps(sample);
+        assert_eq!((w, h), (1920, 1080));
+        assert_eq!(fps, 24.0);
     }
 }

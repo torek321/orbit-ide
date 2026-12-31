@@ -8,6 +8,7 @@ pub mod plugins;
 pub mod scheduler;
 pub mod settings;
 pub mod sidebar;
+pub mod space_bg;
 pub mod theme;
 
 use std::fs;
@@ -890,7 +891,10 @@ impl OrbitApp {
                     .and_then(|e| e.to_str())
                     .unwrap_or("")
                     .to_lowercase();
-                if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif") {
+                if matches!(
+                    ext.as_str(),
+                    "png" | "jpg" | "jpeg" | "gif" | "mp4" | "webm" | "mov" | "mkv"
+                ) {
                     self.state.background.path = path.display().to_string();
                     self.state.background.kind = crate::types::BackgroundKind::CustomImage;
                     self.background_engine.force_reload();

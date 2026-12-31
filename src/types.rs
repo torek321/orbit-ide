@@ -991,6 +991,11 @@ pub enum BackgroundKind {
     AnimatedAurora,
     AnimatedStarfield,
     AnimatedGradient,
+    AnimatedBlackHole,
+    AnimatedSaturn,
+    AnimatedNebula,
+    AnimatedSolarSystem,
+    AnimatedMeteorShower,
 }
 
 impl BackgroundKind {
@@ -999,6 +1004,11 @@ impl BackgroundKind {
             Self::None,
             Self::AnimatedAurora,
             Self::AnimatedStarfield,
+            Self::AnimatedBlackHole,
+            Self::AnimatedSaturn,
+            Self::AnimatedNebula,
+            Self::AnimatedSolarSystem,
+            Self::AnimatedMeteorShower,
             Self::AnimatedGradient,
             Self::CustomImage,
         ]
@@ -1009,15 +1019,27 @@ impl BackgroundKind {
             Self::None => "Ninguno",
             Self::AnimatedAurora => "Aurora",
             Self::AnimatedStarfield => "Órbita estelar",
+            Self::AnimatedBlackHole => "Agujero negro",
+            Self::AnimatedSaturn => "Saturno y anillos",
+            Self::AnimatedNebula => "Nebulosa cósmica",
+            Self::AnimatedSolarSystem => "Sistema solar",
+            Self::AnimatedMeteorShower => "Lluvia de meteoros",
             Self::AnimatedGradient => "Gradiente vivo",
-            Self::CustomImage => "Imagen / GIF",
+            Self::CustomImage => "Imagen / GIF / MP4",
         }
     }
 
     pub fn is_animated_procedural(self) -> bool {
         matches!(
             self,
-            Self::AnimatedAurora | Self::AnimatedStarfield | Self::AnimatedGradient
+            Self::AnimatedAurora
+                | Self::AnimatedStarfield
+                | Self::AnimatedGradient
+                | Self::AnimatedBlackHole
+                | Self::AnimatedSaturn
+                | Self::AnimatedNebula
+                | Self::AnimatedSolarSystem
+                | Self::AnimatedMeteorShower
         )
     }
 }
