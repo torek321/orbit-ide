@@ -89,6 +89,7 @@ pub struct OrbitApp {
     show_model_menu: bool,
     show_permissions_menu: bool,
     show_usage_window: bool,
+    scroll_to_bottom: bool,
     fetched_models: Vec<String>,
     model_fetch_status: Option<String>,
     model_fetch_rx: Option<Receiver<Result<Vec<String>, String>>>,
@@ -133,6 +134,7 @@ impl OrbitApp {
             show_model_menu: false,
             show_permissions_menu: false,
             show_usage_window: false,
+            scroll_to_bottom: false,
             fetched_models: Vec::new(),
             model_fetch_status: None,
             model_fetch_rx: None,
@@ -347,6 +349,7 @@ impl OrbitApp {
         let (tx, rx) = mpsc::channel();
         self.event_rx = Some(rx);
         self.is_busy = true;
+        self.scroll_to_bottom = true;
         self.status_text = "Pensando...".to_string();
 
         thread::spawn(move || {
@@ -396,6 +399,7 @@ impl OrbitApp {
                     let s = self.active_session_mut();
                     s.messages.push(msg);
                     s.updated_at = Utc::now();
+                    self.scroll_to_bottom = true;
                 }
                 AgentEvent::Finished(res) => {
                     finished = true;
@@ -407,6 +411,7 @@ impl OrbitApp {
                             self.active_session_mut()
                                 .messages
                                 .push(ChatMessage::new(Role::Assistant, format!("Error: {e}")));
+                            self.scroll_to_bottom = true;
                         }
                     }
                     self.persist();
@@ -1127,65 +1132,68 @@ impl OrbitApp {
 
     fn render_center_panel(&mut self, ctx: &egui::Context) {
         let p = self.palette();
+        let should_scroll = self.scroll_to_bottom;
+        let steps = self.active_session().steps.clone();
+        let messages = self.active_session().messages.clone();
 
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
                     .fill(p.bg_canvas)
-                    .inner_margin(egui::Margin::symmetric(20.0, 14.0)),
+                    .inner_margin(egui::Margin::symmetric(0.0, 10.0)),
             )
             .show(ctx, |ui| {
-                let col_width = ui.available_width().min(960.0);
-                let side_pad = ((ui.available_width() - col_width) * 0.5).max(0.0);
+                let avail_w = ui.available_width();
+                let col_width = (avail_w - 40.0).clamp(320.0, 960.0);
+                let side_pad = ((avail_w - col_width) * 0.5).max(16.0);
 
-                ui.horizontal(|ui| {
-                    if side_pad > 0.0 {
+                // Live checklist steps bar pinned at top when present
+                if !steps.is_empty() {
+                    ui.horizontal(|ui| {
                         ui.add_space(side_pad);
-                    }
-                    ui.vertical(|ui| {
-                        ui.set_width(col_width);
-
-                        // Live checklist steps bar
-                        let steps = self.active_session().steps.clone();
-                        if !steps.is_empty() {
-                            egui::Frame::none()
-                                .fill(p.bg_surface)
-                                .stroke(Stroke::new(1.0_f32, p.border))
-                                .rounding(Rounding::same(10.0))
-                                .inner_margin(8.0)
-                                .show(ui, |ui| {
-                                    ui.horizontal_wrapped(|ui| {
-                                        for st in &steps {
-                                            let (icon, col) = match st.status {
-                                                StepStatus::Done => ("[ok]", p.green),
-                                                StepStatus::InProgress => ("[..]", p.amber),
-                                                StepStatus::Failed => ("[x]", p.red),
-                                                StepStatus::Pending => ("[ ]", p.text_muted),
-                                            };
-                                            ui.label(
-                                                RichText::new(format!("{icon} {}", st.title))
-                                                    .size(12.0)
-                                                    .color(col),
-                                            );
-                                        }
-                                    });
-                                });
-                            ui.add_space(8.0);
-                        }
-
-                        // Messages scroll area fills remaining vertical space cleanly without jumping above viewport
-                        egui::ScrollArea::vertical()
-                            .id_salt("chat_messages_scroll")
-                            .auto_shrink([false, false])
-                            .stick_to_bottom(true)
+                        egui::Frame::none()
+                            .fill(p.bg_surface)
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .rounding(Rounding::same(10.0))
+                            .inner_margin(8.0)
                             .show(ui, |ui| {
-                                ui.add_space(4.0);
-                                for msg in &self.active_session().messages {
+                                ui.set_width(col_width - 16.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    for st in &steps {
+                                        let (icon, col) = match st.status {
+                                            StepStatus::Done => ("[ok]", p.green),
+                                            StepStatus::InProgress => ("[..]", p.amber),
+                                            StepStatus::Failed => ("[x]", p.red),
+                                            StepStatus::Pending => ("[ ]", p.text_muted),
+                                        };
+                                        ui.label(
+                                            RichText::new(format!("{icon} {}", st.title))
+                                                .size(12.0)
+                                                .color(col),
+                                        );
+                                    }
+                                });
+                            });
+                    });
+                    ui.add_space(8.0);
+                }
+
+                // Direct child ScrollArea with clean right-edge scrollbar and no forced jump while typing
+                egui::ScrollArea::vertical()
+                    .id_salt("orbit_chat_scroll_v2")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add_space(6.0);
+                        for msg in &messages {
+                            ui.horizontal(|ui| {
+                                ui.add_space(side_pad);
+                                ui.vertical(|ui| {
+                                    ui.set_width(col_width);
                                     match msg.role {
                                         Role::User => {
                                             ui.horizontal(|ui| {
-                                                let pad = (col_width * 0.20).max(0.0);
-                                                ui.add_space(pad);
+                                                let bubble_pad = (col_width * 0.22).max(0.0);
+                                                ui.add_space(bubble_pad);
                                                 egui::Frame::none()
                                                     .fill(p.bg_user_msg)
                                                     .stroke(Stroke::new(1.0_f32, p.border))
@@ -1194,7 +1202,9 @@ impl OrbitApp {
                                                         12.0, 8.0,
                                                     ))
                                                     .show(ui, |ui| {
-                                                        ui.set_max_width(col_width - pad - 16.0);
+                                                        ui.set_max_width(
+                                                            col_width - bubble_pad - 24.0,
+                                                        );
                                                         ui.label(
                                                             RichText::new(&msg.content)
                                                                 .size(13.5)
@@ -1210,7 +1220,7 @@ impl OrbitApp {
                                                 .rounding(Rounding::same(8.0))
                                                 .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                                                 .show(ui, |ui| {
-                                                    ui.set_width(ui.available_width());
+                                                    ui.set_width(col_width - 20.0);
                                                     let tname = msg
                                                         .tool_name
                                                         .as_deref()
@@ -1230,43 +1240,48 @@ impl OrbitApp {
                                                 });
                                         }
                                         Role::Assistant | Role::System => {
-                                            ui.vertical(|ui| {
-                                                ui.horizontal(|ui| {
-                                                    let r = paint_icon_box(ui, 13.0);
-                                                    ui.painter().circle_filled(
-                                                        r.center(),
-                                                        3.5,
-                                                        p.accent,
-                                                    );
-                                                    ui.label(
-                                                        RichText::new("Orbit")
-                                                            .strong()
-                                                            .size(12.0)
-                                                            .color(p.text_muted),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(
-                                                            msg.timestamp.format("%H:%M").to_string(),
-                                                        )
-                                                        .size(10.5)
-                                                        .color(p.text_muted),
-                                                    );
-                                                });
-                                                ui.add_space(3.0);
+                                            ui.horizontal(|ui| {
+                                                let r = paint_icon_box(ui, 13.0);
+                                                ui.painter()
+                                                    .circle_filled(r.center(), 3.5, p.accent);
                                                 ui.label(
-                                                    RichText::new(&msg.content)
-                                                        .size(13.5)
-                                                        .color(p.text_primary),
+                                                    RichText::new("Orbit")
+                                                        .strong()
+                                                        .size(12.0)
+                                                        .color(p.text_muted),
+                                                );
+                                                ui.label(
+                                                    RichText::new(
+                                                        msg.timestamp.format("%H:%M").to_string(),
+                                                    )
+                                                    .size(10.5)
+                                                    .color(p.text_muted),
                                                 );
                                             });
+                                            ui.add_space(3.0);
+                                            ui.label(
+                                                RichText::new(&msg.content)
+                                                    .size(13.5)
+                                                    .color(p.text_primary),
+                                            );
                                         }
                                     }
-                                    ui.add_space(12.0);
-                                }
+                                });
                             });
+                            ui.add_space(12.0);
+                        }
+
+                        // One-shot bottom anchor when a new message is added
+                        let anchor = ui.allocate_space(Vec2::new(1.0, 4.0)).1;
+                        if should_scroll {
+                            ui.scroll_to_rect(anchor, Some(egui::Align::BOTTOM));
+                        }
                     });
-                });
             });
+
+        if should_scroll {
+            self.scroll_to_bottom = false;
+        }
     }
 
     fn render_bottom_model_pill(&mut self, ui: &mut egui::Ui) {

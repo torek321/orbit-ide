@@ -47,4 +47,5 @@ jobs:
             dist/orbit-ide.exe
             dist/version.txt
             Orbit.bat
+            Orbit.vbs
             launcher/Orbit-Launcher.ps1
