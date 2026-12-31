@@ -175,11 +175,24 @@ pub fn execute_tool(workspace: &str, name: &str, args: &Value) -> ToolExecutionO
 }
 
 pub fn run_shell_command(workspace: &str, cmd: &str) -> (bool, String) {
-    let out = Command::new("bash")
-        .arg("-lc")
-        .arg(cmd)
-        .current_dir(workspace)
-        .output();
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut c = Command::new("powershell.exe");
+        c.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", cmd])
+            .creation_flags(CREATE_NO_WINDOW);
+        c
+    };
+
+    #[cfg(not(target_os = "windows"))]
+    let mut command = {
+        let mut c = Command::new("bash");
+        c.args(["-lc", cmd]);
+        c
+    };
+
+    let out = command.current_dir(workspace).output();
 
     match out {
         Ok(output) => {

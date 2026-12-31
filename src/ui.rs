@@ -1271,6 +1271,63 @@ impl OrbitApp {
                             ui.add_space(12.0);
                         }
 
+                        // Animated loading dots indicator while Orbit thinks or runs tools
+                        if self.is_busy {
+                            let time = ctx.input(|i| i.time);
+                            ui.horizontal(|ui| {
+                                ui.add_space(side_pad);
+                                ui.vertical(|ui| {
+                                    ui.set_width(col_width);
+                                    egui::Frame::none()
+                                        .fill(p.bg_surface)
+                                        .stroke(Stroke::new(1.0_f32, p.border))
+                                        .rounding(Rounding::same(10.0))
+                                        .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                let dots_rect = ui
+                                                    .allocate_exact_size(
+                                                        Vec2::new(40.0, 18.0),
+                                                        Sense::hover(),
+                                                    )
+                                                    .0;
+                                                let painter = ui.painter();
+                                                for idx in 0..3 {
+                                                    let phase =
+                                                        (time * 5.2 - idx as f64 * 0.55).sin();
+                                                    let lift = (phase as f32).max(0.0) * 4.5;
+                                                    let alpha =
+                                                        (110.0 + (phase as f32 + 1.0) * 72.0)
+                                                            .clamp(90.0, 255.0)
+                                                            as u8;
+                                                    let cx = dots_rect.left()
+                                                        + 8.0
+                                                        + idx as f32 * 12.0;
+                                                    let cy = dots_rect.center().y + 1.5 - lift;
+                                                    painter.circle_filled(
+                                                        Pos2::new(cx, cy),
+                                                        3.2,
+                                                        Color32::from_rgba_unmultiplied(
+                                                            p.accent.r(),
+                                                            p.accent.g(),
+                                                            p.accent.b(),
+                                                            alpha,
+                                                        ),
+                                                    );
+                                                }
+                                                ui.add_space(4.0);
+                                                ui.label(
+                                                    RichText::new(&self.status_text)
+                                                        .size(12.5)
+                                                        .color(p.text_muted),
+                                                );
+                                            });
+                                        });
+                                });
+                            });
+                            ui.add_space(10.0);
+                        }
+
                         // One-shot bottom anchor when a new message is added
                         let anchor = ui.allocate_space(Vec2::new(1.0, 4.0)).1;
                         if should_scroll {
@@ -2063,6 +2120,8 @@ fn read_dir_entries(dir: &Path) -> Vec<(String, PathBuf, bool)> {
 fn detect_system_light_theme(ctx: &egui::Context) -> bool {
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         if let Ok(output) = std::process::Command::new("reg")
             .args([
                 "query",
@@ -2070,6 +2129,7 @@ fn detect_system_light_theme(ctx: &egui::Context) -> bool {
                 "/v",
                 "AppsUseLightTheme",
             ])
+            .creation_flags(CREATE_NO_WINDOW)
             .output()
         {
             let text = String::from_utf8_lossy(&output.stdout);
