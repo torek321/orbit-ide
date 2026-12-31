@@ -381,7 +381,11 @@ fn run_anthropic_loop(
             "model": api_model,
             "max_tokens": 4096,
             "temperature": params.config.temperature,
-            "system": params.system_prompt,
+            "system": [{
+                "type": "text",
+                "text": params.system_prompt,
+                "cache_control": { "type": "ephemeral" }
+            }],
             "messages": messages,
             "tools": tools
         });
@@ -526,14 +530,14 @@ fn run_gemini_loop(
         });
 
         let start = Instant::now();
-        let (parts, prompt_toks, cached_toks, total_out_toks) = if params.config.streaming {
+        let (parts, prompt_toks, cached_toks, total_out_toks, gen_elapsed) = if params.config.streaming {
             let stream_url = format!(
                 "{}/models/{}:streamGenerateContent?alt=sse&key={}",
                 params.config.base_url.trim_end_matches('/'),
                 active_model,
                 params.config.api_key.trim()
             );
-            gemini_stream_request(client, &stream_url, &body, &params.tx)?
+            gemini_stream_request(client, &stream_url, &body, &params.tx, &params.config.model)?
         } else {
             let url = format!(
                 "{}/models/{}:generateContent?key={}",
@@ -571,9 +575,9 @@ fn run_gemini_loop(
                     }
                 }
             }
-            (p_parts, pt, ct, ot)
+            (p_parts, pt, ct, ot, start.elapsed().as_secs_f32())
         };
-        let elapsed = start.elapsed().as_secs_f32();
+        let elapsed = gen_elapsed;
 
         let mut text_chars = 0usize;
         let mut fn_responses = Vec::new();
@@ -623,7 +627,8 @@ fn gemini_stream_request(
     url: &str,
     body: &Value,
     tx: &std::sync::mpsc::Sender<AgentEvent>,
-) -> Result<(Vec<Value>, u64, u64, u64), String> {
+    model_id: &str,
+) -> Result<(Vec<Value>, u64, u64, u64, f32), String> {
     let resp = client
         .post(url)
         .json(body)
@@ -636,14 +641,17 @@ fn gemini_stream_request(
     }
 
     let req_started = Instant::now();
+    let mut first_chunk_at: Option<Instant> = None;
     let mut started = false;
     let mut reported_ttfb = false;
     let mut all_parts = Vec::new();
     let mut prompt_toks = 0u64;
     let mut cached_toks = 0u64;
     let mut out_toks = 0u64;
+    let mut streamed_chars = 0usize;
+    let mut last_metric_emit = Instant::now();
 
-    let reader = BufReader::new(resp);
+    let reader = BufReader::with_capacity(2048, resp);
     for line in reader.lines().map_while(Result::ok) {
         let Some(data) = line.strip_prefix("data:") else {
             continue;
@@ -656,6 +664,10 @@ fn gemini_stream_request(
             continue;
         };
 
+        let now = Instant::now();
+        if first_chunk_at.is_none() {
+            first_chunk_at = Some(now);
+        }
         if !reported_ttfb {
             reported_ttfb = true;
             let _ = tx.send(AgentEvent::Status(format!(
@@ -690,11 +702,34 @@ fn gemini_stream_request(
                                 started = true;
                                 let _ = tx.send(AgentEvent::StreamStart);
                             }
+                            streamed_chars += txt.len();
                             let _ = tx.send(AgentEvent::StreamDelta(txt.to_string()));
                         }
                     }
                 }
                 all_parts.push(part.clone());
+            }
+        }
+
+        // Emit live tok/s updates smoothly without flooding the UI channel
+        if last_metric_emit.elapsed() >= Duration::from_millis(120) {
+            last_metric_emit = now;
+            let gen_secs = first_chunk_at
+                .map(|fc| fc.elapsed().as_secs_f32())
+                .unwrap_or_else(|| req_started.elapsed().as_secs_f32());
+            let est_out = if out_toks > 0 {
+                out_toks
+            } else {
+                ((streamed_chars as f32) / 4.0).ceil() as u64
+            };
+            if est_out > 0 && gen_secs > 0.02 {
+                let _ = tx.send(AgentEvent::MetricsUpdate(compute_metrics(
+                    model_id,
+                    gen_secs,
+                    prompt_toks,
+                    cached_toks,
+                    est_out,
+                )));
             }
         }
     }
@@ -703,7 +738,12 @@ fn gemini_stream_request(
         let _ = tx.send(AgentEvent::StreamEnd);
     }
 
-    Ok((all_parts, prompt_toks, cached_toks, out_toks))
+    let gen_secs = first_chunk_at
+        .map(|fc| fc.elapsed().as_secs_f32())
+        .filter(|&s| s >= 0.05)
+        .unwrap_or_else(|| req_started.elapsed().as_secs_f32());
+
+    Ok((all_parts, prompt_toks, cached_toks, out_toks, gen_secs))
 }
 
 fn build_gemini_user_parts(text: &str, attachments: &[Attachment]) -> Vec<Value> {

@@ -102,6 +102,11 @@ impl EffectiveSecurity {
             };
         }
 
+        // In Turbo mode, execute all permitted reads/writes/dirs automatically without prompting.
+        if self.tool_policy == PermissionMode::Turbo {
+            return Decision::Allow;
+        }
+
         if outside {
             return match self.non_workspace_access {
                 AccessPolicy::Allow => self.evaluate_tool_policy(tool),
@@ -309,5 +314,39 @@ mod tests {
             strip_windows_verbatim(Path::new("/home/demo/proj")),
             "/home/demo/proj"
         );
+    }
+
+    #[test]
+    fn all_four_permission_modes_work_strictly() {
+        let mut policy = SecurityPolicy::default();
+        policy.non_workspace_access = AccessPolicy::Ask;
+
+        // Turbo: allows reads, writes, create_dir, commands, AND outside-workspace paths
+        policy.tool_policy = PermissionMode::Turbo;
+        let turbo = EffectiveSecurity::resolve(&policy, None);
+        assert!(matches!(turbo.evaluate_file_access("/ws", Path::new("/other/a.txt"), "write_file"), Decision::Allow));
+        assert!(matches!(turbo.evaluate_command("echo ok"), Decision::Allow));
+        assert!(matches!(turbo.evaluate_command("rm -rf /"), Decision::Deny(_)));
+
+        // AskReview: asks for everything (except update_steps/ask_question)
+        policy.tool_policy = PermissionMode::AskReview;
+        let ask = EffectiveSecurity::resolve(&policy, None);
+        assert!(matches!(ask.evaluate_file_access("/ws", Path::new("/ws/a.txt"), "read_file"), Decision::Ask(_)));
+        assert!(matches!(ask.evaluate_tool_policy("update_steps"), Decision::Allow));
+
+        // Default: allows read_file/list_dir/create_dir inside ws, asks on write/run_command
+        policy.tool_policy = PermissionMode::Default;
+        let def = EffectiveSecurity::resolve(&policy, None);
+        assert!(matches!(def.evaluate_file_access("/ws", Path::new("/ws/a.txt"), "read_file"), Decision::Allow));
+        assert!(matches!(def.evaluate_file_access("/ws", Path::new("/ws/sub"), "create_dir"), Decision::Allow));
+        assert!(matches!(def.evaluate_file_access("/ws", Path::new("/ws/a.txt"), "write_file"), Decision::Ask(_)));
+        assert!(matches!(def.evaluate_command("echo hi"), Decision::Ask(_)));
+
+        // ProceedInSandbox: allows file ops + sandboxed commands inside ws
+        policy.tool_policy = PermissionMode::ProceedInSandbox;
+        policy.sandbox_enabled = true;
+        let sb = EffectiveSecurity::resolve(&policy, None);
+        assert!(matches!(sb.evaluate_file_access("/ws", Path::new("/ws/a.txt"), "write_file"), Decision::Allow));
+        assert!(matches!(sb.evaluate_command("echo hi"), Decision::Allow));
     }
 }

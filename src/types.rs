@@ -395,6 +395,15 @@ pub fn catalog_models() -> &'static [ModelOption] {
             context_window: 1_048_576,
         },
         ModelOption {
+            id: "gemini-3.1-flash-lite",
+            display_name: "Gemini 3.1 Flash-Lite",
+            provider: ProviderKind::Gemini,
+            is_new: false,
+            is_orchestrator: false,
+            default_thinking: ThinkingLevel::Low,
+            context_window: 1_048_576,
+        },
+        ModelOption {
             id: "claude-opus-5-5",
             display_name: "Claude Opus 5.5",
             provider: ProviderKind::Anthropic,
@@ -413,6 +422,15 @@ pub fn catalog_models() -> &'static [ModelOption] {
             context_window: 200_000,
         },
         ModelOption {
+            id: "claude-3-5-haiku-latest",
+            display_name: "Claude 3.5 Haiku",
+            provider: ProviderKind::Anthropic,
+            is_new: false,
+            is_orchestrator: false,
+            default_thinking: ThinkingLevel::Low,
+            context_window: 200_000,
+        },
+        ModelOption {
             id: "gpt-4o",
             display_name: "GPT-4o",
             provider: ProviderKind::OpenAiCompatible,
@@ -420,6 +438,24 @@ pub fn catalog_models() -> &'static [ModelOption] {
             is_orchestrator: false,
             default_thinking: ThinkingLevel::Medium,
             context_window: 128_000,
+        },
+        ModelOption {
+            id: "gpt-4.1",
+            display_name: "GPT-4.1",
+            provider: ProviderKind::OpenAiCompatible,
+            is_new: false,
+            is_orchestrator: false,
+            default_thinking: ThinkingLevel::Medium,
+            context_window: 1_048_576,
+        },
+        ModelOption {
+            id: "o3-mini",
+            display_name: "o3-mini",
+            provider: ProviderKind::OpenAiCompatible,
+            is_new: false,
+            is_orchestrator: false,
+            default_thinking: ThinkingLevel::High,
+            context_window: 200_000,
         },
     ]
 }

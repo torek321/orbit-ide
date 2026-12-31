@@ -11,7 +11,14 @@ pub fn render_model_menu(app: &mut OrbitApp, ctx: &egui::Context) {
     if !app.show_model_menu {
         return;
     }
+    // Feature 6: Interactive Periodic Table selector when Gemini API is active
+    if app.state.provider.kind == ProviderKind::Gemini {
+        crate::ui::periodic_selector::render_gemini_periodic_menu(app, ctx);
+        return;
+    }
+
     let p = app.palette();
+    let active_provider = app.state.provider.kind;
     let mut close_menu = false;
     let mut open_usage = false;
     let mut trigger_refresh = false;
@@ -33,7 +40,12 @@ pub fn render_model_menu(app: &mut OrbitApp, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.set_min_width(338.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Modelo").size(13.0).strong().color(p.text_primary));
+                ui.label(
+                    RichText::new(format!("Modelos · {}", active_provider.label()))
+                        .size(13.0)
+                        .strong()
+                        .color(p.text_primary),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("×").clicked() {
                         close_menu = true;
@@ -49,8 +61,21 @@ pub fn render_model_menu(app: &mut OrbitApp, ctx: &egui::Context) {
             });
             ui.add_space(6.0);
 
+            // Feature 5: Strictly display ONLY models belonging to the active provider API
+            let filtered_models: Vec<_> = catalog_models()
+                .iter()
+                .filter(|opt| opt.provider == active_provider)
+                .collect();
+
             egui::ScrollArea::vertical().id_salt("model_list_scroll").max_height(280.0).show(ui, |ui| {
-                for opt in catalog_models() {
+                if filtered_models.is_empty() && app.fetched_models.is_empty() {
+                    ui.label(
+                        RichText::new("Pulsa \"Actualizar\" para detectar modelos de esta API.")
+                            .size(11.5)
+                            .color(p.text_muted),
+                    );
+                }
+                for opt in &filtered_models {
                     let is_active =
                         app.state.provider.model == opt.id && app.state.provider.kind == opt.provider;
                     let frame_resp = egui::Frame::none()

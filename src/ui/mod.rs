@@ -3,6 +3,7 @@ pub mod background;
 pub mod chat;
 pub mod markdown;
 pub mod modals;
+pub mod periodic_selector;
 pub mod plugins;
 pub mod scheduler;
 pub mod settings;

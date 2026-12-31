@@ -60,180 +60,203 @@ pub fn render_settings_view(app: &mut OrbitApp, ui: &mut egui::Ui) {
     let q = app.settings_search.trim().to_lowercase();
 
     let total_w = ui.available_width();
-    let total_h = ui.available_height();
-    let nav_w = 216.0_f32.min((total_w * 0.30).max(160.0));
+    let total_h = ui.available_height().max(320.0);
+    let gap = 18.0_f32;
+    let nav_w = 224.0_f32.min((total_w * 0.28).max(180.0));
+    let content_w = (total_w - nav_w - gap).max(260.0);
 
     ui.horizontal_top(|ui| {
-        // Left navigation rail styled after reference screenshot
-        egui::Frame::none()
-            .fill(p.bg_sidebar)
-            .stroke(Stroke::new(1.0_f32, p.border))
-            .rounding(Rounding::same(10.0))
-            .inner_margin(egui::Margin::symmetric(10.0, 10.0))
-            .show(ui, |ui| {
-                ui.set_width(nav_w - 20.0);
-                ui.set_min_height((total_h - 24.0).max(320.0));
+        ui.spacing_mut().item_spacing.x = 0.0;
 
-                // Search bar: Buscar ajustes
+        // Left navigation rail — explicit top-down vertical layout
+        ui.allocate_ui_with_layout(
+            Vec2::new(nav_w, total_h),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
                 egui::Frame::none()
-                    .fill(p.bg_surface)
+                    .fill(p.bg_sidebar)
                     .stroke(Stroke::new(1.0_f32, p.border))
-                    .rounding(Rounding::same(8.0))
-                    .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                    .rounding(Rounding::same(10.0))
+                    .inner_margin(egui::Margin::symmetric(10.0, 10.0))
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let r = paint_icon_box(ui, 12.0);
-                            draw_search_icon(ui.painter(), r, p.text_muted);
-                            ui.add(
-                                egui::TextEdit::singleline(&mut app.settings_search)
-                                    .frame(false)
-                                    .hint_text("Buscar ajustes")
-                                    .desired_width(ui.available_width()),
-                            );
+                        ui.vertical(|ui| {
+                            ui.set_width((nav_w - 22.0).max(140.0));
+                            ui.set_min_height((total_h - 22.0).max(260.0));
+
+                            // Search bar: Buscar ajustes
+                            egui::Frame::none()
+                                .fill(p.bg_surface)
+                                .stroke(Stroke::new(1.0_f32, p.border))
+                                .rounding(Rounding::same(8.0))
+                                .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let r = paint_icon_box(ui, 12.0);
+                                        draw_search_icon(ui.painter(), r, p.text_muted);
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut app.settings_search)
+                                                .frame(false)
+                                                .hint_text("Buscar ajustes")
+                                                .desired_width((ui.available_width() - 4.0).max(60.0)),
+                                        );
+                                    });
+                                });
+
+                            ui.add_space(12.0);
+
+                            egui::ScrollArea::vertical()
+                                .id_salt("settings_nav_scroll")
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.vertical(|ui| {
+                                        ui.set_width(ui.available_width());
+                                        if [
+                                            SettingsSection::General,
+                                            SettingsSection::Appearance,
+                                            SettingsSection::Shortcuts,
+                                            SettingsSection::Notifications,
+                                        ]
+                                        .iter()
+                                        .any(|s| s.matches_query(&q))
+                                        {
+                                            nav_group_header(ui, "PREFERENCIAS", &p);
+                                            nav_item(ui, app, SettingsSection::General, "General", &q, &p, draw_gear_icon);
+                                            nav_item(ui, app, SettingsSection::Appearance, "Aspecto", &q, &p, draw_grid_icon);
+                                            nav_item(
+                                                ui,
+                                                app,
+                                                SettingsSection::Shortcuts,
+                                                "Combinaciones de teclas",
+                                                &q,
+                                                &p,
+                                                draw_bolt_icon,
+                                            );
+                                            nav_item(
+                                                ui,
+                                                app,
+                                                SettingsSection::Notifications,
+                                                "Notificaciones",
+                                                &q,
+                                                &p,
+                                                draw_clock_icon,
+                                            );
+                                            ui.add_space(12.0);
+                                        }
+
+                                        if [
+                                            SettingsSection::Models,
+                                            SettingsSection::Usage,
+                                            SettingsSection::Permissions,
+                                        ]
+                                        .iter()
+                                        .any(|s| s.matches_query(&q))
+                                        {
+                                            nav_group_header(ui, "AGENTE", &p);
+                                            nav_item(ui, app, SettingsSection::Models, "Modelos", &q, &p, draw_bolt_icon);
+                                            nav_item(ui, app, SettingsSection::Usage, "Uso", &q, &p, draw_clock_icon);
+                                            nav_item(ui, app, SettingsSection::Permissions, "Permisos", &q, &p, |pt, r, c| draw_shield_icon(pt, r, c, false));
+                                            ui.add_space(12.0);
+                                        }
+
+                                        if SettingsSection::Environments.matches_query(&q) {
+                                            nav_group_header(ui, "SISTEMA", &p);
+                                            nav_item(
+                                                ui,
+                                                app,
+                                                SettingsSection::Environments,
+                                                "Entornos",
+                                                &q,
+                                                &p,
+                                                draw_folder_icon,
+                                            );
+                                            ui.add_space(12.0);
+                                        }
+
+                                        nav_group_header(ui, "PROYECTOS", &p);
+                                        let active_pid = app.state.active_project_id.clone();
+                                        let mut switch_proj: Option<(String, String)> = None;
+                                        for proj in app.state.projects.iter().take(4) {
+                                            let is_active = active_pid.as_deref() == Some(proj.id.as_str());
+                                            ui.horizontal(|ui| {
+                                                let r = paint_icon_box(ui, 12.0);
+                                                draw_folder_icon(
+                                                    ui.painter(),
+                                                    r,
+                                                    if is_active { p.accent } else { p.text_muted },
+                                                );
+                                                if ui
+                                                    .selectable_label(
+                                                        is_active,
+                                                        RichText::new(&proj.name)
+                                                            .size(12.0)
+                                                            .color(if is_active { p.text_primary } else { p.text_muted }),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    switch_proj = Some((proj.id.clone(), proj.path.clone()));
+                                                }
+                                            });
+                                        }
+                                        if let Some((pid, path)) = switch_proj {
+                                            app.state.active_project_id = Some(pid);
+                                            app.state.workspace = path.clone();
+                                            app.current_dir = std::path::PathBuf::from(path);
+                                            app.refresh_dir();
+                                            app.refresh_customizations();
+                                            app.persist();
+                                        }
+                                        ui.add_space(2.0);
+                                        if ui
+                                            .link(RichText::new("Mostrar todos").size(11.5).color(p.text_muted))
+                                            .clicked()
+                                        {
+                                            app.settings_section = SettingsSection::Environments;
+                                        }
+                                    });
+                                });
                         });
                     });
+            },
+        );
 
-                ui.add_space(10.0);
+        ui.add_space(gap);
 
+        // Right settings content panel — fills remaining width cleanly with vertical scroll
+        ui.allocate_ui_with_layout(
+            Vec2::new(content_w, total_h),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
                 egui::ScrollArea::vertical()
-                    .id_salt("settings_nav_scroll")
-                    .auto_shrink([false, true])
+                    .id_salt("settings_content_scroll")
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        if [
-                            SettingsSection::General,
-                            SettingsSection::Appearance,
-                            SettingsSection::Shortcuts,
-                            SettingsSection::Notifications,
-                        ]
-                        .iter()
-                        .any(|s| s.matches_query(&q))
-                        {
-                            nav_group_header(ui, "PREFERENCIAS", &p);
-                            nav_item(ui, app, SettingsSection::General, "General", &q, &p, draw_gear_icon);
-                            nav_item(ui, app, SettingsSection::Appearance, "Aspecto", &q, &p, draw_grid_icon);
-                            nav_item(
-                                ui,
-                                app,
-                                SettingsSection::Shortcuts,
-                                "Combinaciones de teclas",
-                                &q,
-                                &p,
-                                draw_bolt_icon,
-                            );
-                            nav_item(
-                                ui,
-                                app,
-                                SettingsSection::Notifications,
-                                "Notificaciones",
-                                &q,
-                                &p,
-                                draw_clock_icon,
-                            );
-                            ui.add_space(10.0);
-                        }
-
-                        if [
-                            SettingsSection::Models,
-                            SettingsSection::Usage,
-                            SettingsSection::Permissions,
-                        ]
-                        .iter()
-                        .any(|s| s.matches_query(&q))
-                        {
-                            nav_group_header(ui, "AGENTE", &p);
-                            nav_item(ui, app, SettingsSection::Models, "Modelos", &q, &p, draw_bolt_icon);
-                            nav_item(ui, app, SettingsSection::Usage, "Uso", &q, &p, draw_clock_icon);
-                            nav_item(ui, app, SettingsSection::Permissions, "Permisos", &q, &p, |pt, r, c| draw_shield_icon(pt, r, c, false));
-                            ui.add_space(10.0);
-                        }
-
-                        if SettingsSection::Environments.matches_query(&q) {
-                            nav_group_header(ui, "SISTEMA", &p);
-                            nav_item(
-                                ui,
-                                app,
-                                SettingsSection::Environments,
-                                "Entornos",
-                                &q,
-                                &p,
-                                draw_folder_icon,
-                            );
-                            ui.add_space(10.0);
-                        }
-
-                        nav_group_header(ui, "PROYECTOS", &p);
-                        let active_pid = app.state.active_project_id.clone();
-                        let mut switch_proj: Option<(String, String)> = None;
-                        for proj in app.state.projects.iter().take(4) {
-                            let is_active = active_pid.as_deref() == Some(proj.id.as_str());
-                            ui.horizontal(|ui| {
-                                let r = paint_icon_box(ui, 12.0);
-                                draw_folder_icon(
-                                    ui.painter(),
-                                    r,
-                                    if is_active { p.accent } else { p.text_muted },
-                                );
-                                if ui
-                                    .selectable_label(
-                                        is_active,
-                                        RichText::new(&proj.name)
-                                            .size(12.0)
-                                            .color(if is_active { p.text_primary } else { p.text_muted }),
-                                    )
-                                    .clicked()
-                                {
-                                    switch_proj = Some((proj.id.clone(), proj.path.clone()));
+                        let inner_w = (ui.available_width() - 12.0).max(240.0).min(820.0);
+                        ui.vertical(|ui| {
+                            ui.set_max_width(inner_w);
+                            ui.set_width(inner_w);
+                            match app.settings_section {
+                                SettingsSection::General => render_general_section(app, ui, &p),
+                                SettingsSection::Appearance => render_appearance_section(app, ui, &p),
+                                SettingsSection::Shortcuts => render_shortcuts_section(app, ui, &p),
+                                SettingsSection::Notifications => render_notifications_section(app, ui, &p),
+                                SettingsSection::Models => render_models_section(app, ui, &p),
+                                SettingsSection::Usage => render_usage_section(app, ui, &p),
+                                SettingsSection::Permissions => render_permissions_section(app, ui, &p),
+                                SettingsSection::Environments => {
+                                    section_header(
+                                        ui,
+                                        &p,
+                                        "Entornos",
+                                        "Administra proyectos, rutas de trabajo y overrides de seguridad por repositorio.",
+                                    );
+                                    render_environments_inner(app, ui, &p);
                                 }
-                            });
-                        }
-                        if let Some((pid, path)) = switch_proj {
-                            app.state.active_project_id = Some(pid);
-                            app.state.workspace = path.clone();
-                            app.current_dir = std::path::PathBuf::from(path);
-                            app.refresh_dir();
-                            app.refresh_customizations();
-                            app.persist();
-                        }
-                        if ui
-                            .link(RichText::new("Mostrar todos").size(11.5).color(p.text_muted))
-                            .clicked()
-                        {
-                            app.settings_section = SettingsSection::Environments;
-                        }
+                            }
+                            ui.add_space(28.0);
+                        });
                     });
-            });
-
-        ui.add_space(20.0);
-
-        // Right settings content panel
-        let content_max_w = 720.0_f32.min((ui.available_width() - 8.0).max(280.0));
-        egui::ScrollArea::vertical()
-            .id_salt("settings_content_scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.set_max_width(content_max_w);
-                    match app.settings_section {
-                        SettingsSection::General => render_general_section(app, ui, &p),
-                        SettingsSection::Appearance => render_appearance_section(app, ui, &p),
-                        SettingsSection::Shortcuts => render_shortcuts_section(app, ui, &p),
-                        SettingsSection::Notifications => render_notifications_section(app, ui, &p),
-                        SettingsSection::Models => render_models_section(app, ui, &p),
-                        SettingsSection::Usage => render_usage_section(app, ui, &p),
-                        SettingsSection::Permissions => render_permissions_section(app, ui, &p),
-                        SettingsSection::Environments => {
-                            section_header(
-                                ui,
-                                &p,
-                                "Entornos",
-                                "Administra proyectos, rutas de trabajo y overrides de seguridad por repositorio.",
-                            );
-                            render_environments_inner(app, ui, &p);
-                        }
-                    }
-                    ui.add_space(24.0);
-                });
-            });
+            },
+        );
     });
 }
 
@@ -443,17 +466,25 @@ fn render_general_section(app: &mut OrbitApp, ui: &mut egui::Ui, p: &Palette) {
                 .rounding(Rounding::same(10.0))
                 .inner_margin(14.0)
                 .show(ui, |ui| {
-                    ui.set_width(card_w - 28.0);
-                    ui.set_min_height(82.0);
-                    let r = paint_icon_box(ui, 14.0);
-                    if layout == InterfaceLayout::Knowledge {
-                        draw_grid_icon(ui.painter(), r, if active { p.green } else { p.text_muted });
-                    } else {
-                        draw_bolt_icon(ui.painter(), r, if active { p.green } else { p.text_muted });
-                    }
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(title).size(13.5).strong().color(p.text_primary));
-                    ui.label(RichText::new(desc).size(11.5).color(p.text_muted));
+                    ui.vertical(|ui| {
+                        ui.set_width((card_w - 30.0).max(120.0));
+                        ui.set_min_height(86.0);
+                        let r = paint_icon_box(ui, 15.0);
+                        if layout == InterfaceLayout::Knowledge {
+                            draw_grid_icon(ui.painter(), r, if active { p.green } else { p.text_muted });
+                        } else {
+                            draw_bolt_icon(ui.painter(), r, if active { p.green } else { p.text_muted });
+                        }
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(title).size(13.5).strong().color(p.text_primary));
+                        ui.add_space(2.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(desc).size(11.5).color(p.text_muted),
+                            )
+                            .wrap(),
+                        );
+                    });
                 });
             if ui
                 .interact(

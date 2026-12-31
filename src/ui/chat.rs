@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::icons::{
     draw_black_hole_icon, draw_bolt_icon, draw_chevron_down, draw_claude_starburst,
-    draw_context_ring, draw_gemini_sparkle, draw_model_ring, draw_shield_icon, paint_icon_box,
+    draw_context_ring, draw_model_ring, draw_shield_icon, paint_icon_box,
 };
 use crate::mentions::{apply_mention, build_mention_suggestions, extract_active_mention};
 use crate::slash_commands::filter_slash_commands;
@@ -518,20 +518,50 @@ fn render_messages_panel(app: &mut OrbitApp, ctx: &egui::Context) {
                                 ui.set_width(col_width);
                                 match msg.role {
                                     Role::User => {
+                                        let max_text_w = (col_width * 0.72 - 24.0).max(120.0);
+                                        let text_font = egui::FontId::proportional(13.5);
+                                        let galley = ui.painter().layout(
+                                            msg.content.clone(),
+                                            text_font,
+                                            p.text_primary,
+                                            max_text_w,
+                                        );
+                                        let mut content_w = galley.size().x;
+                                        if !msg.attachments.is_empty() {
+                                            let att_summary: String = msg
+                                                .attachments
+                                                .iter()
+                                                .map(|a| format!("[{}] ", a.name))
+                                                .collect();
+                                            let att_galley = ui.painter().layout(
+                                                att_summary,
+                                                egui::FontId::proportional(10.5),
+                                                p.accent,
+                                                max_text_w,
+                                            );
+                                            content_w = content_w.max(att_galley.size().x);
+                                        }
+                                        let bubble_outer_w = (content_w + 26.0).min(col_width * 0.78).max(52.0);
+                                        let left_pad = (col_width - bubble_outer_w).max(0.0);
                                         ui.horizontal(|ui| {
-                                            let bubble_pad = (col_width * 0.22).max(0.0);
-                                            ui.add_space(bubble_pad);
+                                            ui.spacing_mut().item_spacing.x = 0.0;
+                                            if left_pad > 0.0 {
+                                                ui.add_space(left_pad);
+                                            }
                                             egui::Frame::none()
                                                 .fill(p.bg_user_msg)
                                                 .stroke(Stroke::new(1.0_f32, p.border))
                                                 .rounding(Rounding::same(12.0))
                                                 .inner_margin(egui::Margin::symmetric(12.0, 8.0))
                                                 .show(ui, |ui| {
-                                                    ui.set_max_width(col_width - bubble_pad - 24.0);
-                                                    ui.label(
-                                                        RichText::new(&msg.content)
-                                                            .size(13.5)
-                                                            .color(p.text_primary),
+                                                    ui.set_max_width(max_text_w);
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&msg.content)
+                                                                .size(13.5)
+                                                                .color(p.text_primary),
+                                                        )
+                                                        .wrap(),
                                                     );
                                                     if !msg.attachments.is_empty() {
                                                         ui.horizontal_wrapped(|ui| {
@@ -704,9 +734,23 @@ fn render_bottom_model_pill(app: &mut OrbitApp, ui: &mut egui::Ui) {
         .inner_margin(egui::Margin::symmetric(8.0, 4.0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                let r = paint_icon_box(ui, 14.0);
+                let r = paint_icon_box(ui, 16.0);
                 match provider {
-                    ProviderKind::Gemini => draw_gemini_sparkle(ui.painter(), r, p.accent),
+                    ProviderKind::Gemini => {
+                        let t = ui.ctx().input(|i| i.time as f32);
+                        let spec = crate::ui::periodic_selector::gemini_element_specs()
+                            .iter()
+                            .find(|s| s.model_id == app.state.provider.model)
+                            .unwrap_or(&crate::ui::periodic_selector::gemini_element_specs()[1]);
+                        crate::ui::periodic_selector::draw_element_literal_icon(
+                            ui.painter(),
+                            r,
+                            spec.model_id,
+                            spec.color,
+                            app.state.provider.thinking_level,
+                            t,
+                        );
+                    }
                     ProviderKind::Anthropic => {
                         draw_claude_starburst(ui.painter(), r, Color32::from_rgb(232, 138, 102))
                     }
