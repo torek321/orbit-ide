@@ -5,8 +5,8 @@ use crate::icons::{
     draw_search_icon, draw_shield_icon, paint_icon_box,
 };
 use crate::types::{
-    AccessPolicy, BackgroundKind, InterfaceLayout, PermissionMode, Project, ProviderKind,
-    QueueMode, SendShortcut, ShortcutConfig, ThemeMode,
+    AccessPolicy, BackgroundKind, InterfaceLayout, ModelSelectorStyle, PermissionMode, Project,
+    ProviderKind, QueueMode, SendShortcut, ShortcutConfig, ThemeMode,
 };
 use crate::ui::background::browse_background_file;
 use crate::ui::theme::{contrast_ratio, Palette};
@@ -31,10 +31,10 @@ impl SettingsSection {
         }
         let hay = match self {
             Self::General => "general diseño interfaz cola entrada aplicacion version",
-            Self::Appearance => "aspecto apariencia tema fondo animado gif imagen texto transparencia",
+            Self::Appearance => "aspecto apariencia tema fondo animado gif imagen texto transparencia reducir movimiento",
             Self::Shortcuts => "combinaciones teclas atajos enter intro ctrl enviar mensaje",
             Self::Notifications => "notificaciones alertas sonido tareas",
-            Self::Models => "modelos proveedor api key streaming temperatura thinking gemini openai anthropic ollama",
+            Self::Models => "modelos proveedor api key streaming temperatura thinking gemini openai anthropic ollama selector tabla periodica clasico prism",
             Self::Usage => "uso tokens cache contexto velocidad",
             Self::Permissions => "permisos seguridad sandbox allowlist denylist internet",
             Self::Environments => "entornos proyectos workspaces rutas override",
@@ -770,6 +770,18 @@ fn render_appearance_section(app: &mut OrbitApp, ui: &mut egui::Ui, p: &Palette)
         setting_row_with_control(
             ui,
             p,
+            "Reducir animaciones",
+            "Desactiva partículas flotantes y transiciones rápidas en el selector de modelos y razonamiento.",
+            |ui| {
+                if toggle_switch(ui, &mut app.state.reduced_motion, p).changed() {
+                    app.persist();
+                }
+            },
+        );
+        row_divider(ui, p);
+        setting_row_with_control(
+            ui,
+            p,
             "Transparencia barra de chats",
             "Deja entrever el fondo detrás del panel lateral de conversaciones.",
             |ui| {
@@ -973,6 +985,24 @@ fn render_models_section(app: &mut OrbitApp, ui: &mut egui::Ui, p: &Palette) {
         "Configura tu proveedor de IA, API key, streaming SSE y parámetros de generación.",
     );
     grouped_card(ui, p, |ui| {
+        setting_row_with_control(
+            ui,
+            p,
+            "Estilo del selector de modelos",
+            "Elige entre el menú clásico o la consola interactiva de tabla periódica (PRISM-118) para Gemini.",
+            |ui| {
+                if segmented_two(
+                    ui,
+                    p,
+                    &mut app.state.model_selector_style,
+                    (ModelSelectorStyle::Classic, "Clásico"),
+                    (ModelSelectorStyle::PeriodicTable, "Tabla periódica"),
+                ) {
+                    app.persist();
+                }
+            },
+        );
+        row_divider(ui, p);
         egui::ComboBox::from_label("Proveedor")
             .selected_text(app.state.provider.kind.label())
             .show_ui(ui, |ui| {

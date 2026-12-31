@@ -1,18 +1,24 @@
+use std::f32::consts::TAU;
+
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Rounding, Sense, Stroke, Vec2};
 
 use crate::icons::{
     draw_bolt_icon, draw_check_icon, draw_claude_starburst, draw_gemini_sparkle, draw_model_ring,
     draw_shield_icon, paint_icon_box,
 };
-use crate::types::{catalog_models, PermissionMode, ProviderKind, ThinkingLevel};
+use crate::types::{
+    catalog_models, ModelSelectorStyle, PermissionMode, ProviderKind, ThinkingLevel,
+};
 use crate::ui::OrbitApp;
 
 pub fn render_model_menu(app: &mut OrbitApp, ctx: &egui::Context) {
     if !app.show_model_menu {
         return;
     }
-    // Feature 6: Interactive Periodic Table selector when Gemini API is active
-    if app.state.provider.kind == ProviderKind::Gemini {
+    // Interactive PRISM-118 Periodic Table selector when Gemini API is active and enabled in Settings
+    if app.state.provider.kind == ProviderKind::Gemini
+        && app.state.model_selector_style == ModelSelectorStyle::PeriodicTable
+    {
         crate::ui::periodic_selector::render_gemini_periodic_menu(app, ctx);
         return;
     }
@@ -166,22 +172,49 @@ pub fn render_model_menu(app: &mut OrbitApp, ctx: &egui::Context) {
 
             ui.add_space(8.0);
             ui.separator();
-            ui.add_space(4.0);
+            ui.add_space(6.0);
 
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Nivel de razonamiento").size(12.5).strong().color(p.text_primary));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(app.state.provider.thinking_level.label())
-                            .size(12.5)
-                            .strong()
-                            .color(p.accent),
+            let old_lvl = app.state.provider.thinking_level;
+            let reduced = app.state.reduced_motion;
+            let slider_border = if old_lvl == ThinkingLevel::Extra {
+                Color32::from_rgba_unmultiplied(90, 156, 250, 72)
+            } else {
+                Color32::from_rgba_unmultiplied(44, 52, 68, 120)
+            };
+            egui::Frame::none()
+                .fill(Color32::from_rgb(13, 16, 22))
+                .stroke(Stroke::new(1.0_f32, slider_border))
+                .rounding(Rounding::same(10.0))
+                .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Nivel de razonamiento")
+                                .size(12.2)
+                                .color(Color32::from_rgb(232, 238, 248)),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let lbl_text = if old_lvl == ThinkingLevel::Extra {
+                                "Extra High"
+                            } else {
+                                old_lvl.label()
+                            };
+                            ui.label(
+                                RichText::new(lbl_text)
+                                    .size(12.2)
+                                    .strong()
+                                    .color(Color32::from_rgb(122, 178, 255)),
+                            );
+                        });
+                    });
+                    ui.add_space(4.0);
+                    render_reasoning_particle_slider(
+                        ui,
+                        &mut app.state.provider.thinking_level,
+                        reduced,
+                        "classic_reasoning_slider",
                     );
                 });
-            });
-            ui.add_space(4.0);
-            let old_lvl = app.state.provider.thinking_level;
-            render_reasoning_slider(app, ui);
             if app.state.provider.thinking_level != old_lvl {
                 app.persist();
             }
@@ -224,75 +257,172 @@ pub fn render_model_menu(app: &mut OrbitApp, ctx: &egui::Context) {
     }
 }
 
-fn render_reasoning_slider(app: &mut OrbitApp, ui: &mut egui::Ui) {
-    let p = app.palette();
-    let desired = Vec2::new(ui.available_width(), 34.0);
+fn slider_hash(mut n: u32) -> f32 {
+    n = n.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+    let word = ((n >> ((n >> 28).wrapping_add(4))) ^ n).wrapping_mul(277_803_737);
+    let out = (word >> 22) ^ word;
+    (out as f32) / (u32::MAX as f32)
+}
+
+/// Luminous emerald -> periwinkle-blue -> cyan reasoning effort slider with floating glowing particles
+/// matching the reference captures (`Low`, `Medium`, `High`, `Extra High`).
+pub(crate) fn render_reasoning_particle_slider(
+    ui: &mut egui::Ui,
+    level: &mut ThinkingLevel,
+    reduced_motion: bool,
+    id_salt: &str,
+) {
+    let desired = Vec2::new(ui.available_width(), 32.0);
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click_and_drag());
-    let track = Rect::from_center_size(rect.center(), Vec2::new(rect.width() - 6.0, 26.0));
+    let track = Rect::from_center_size(rect.center(), Vec2::new((rect.width() - 4.0).max(60.0), 24.0));
     let radius = track.height() * 0.5;
     let step_count = 3.0_f32;
 
     if (response.clicked() || response.dragged()) && response.interact_pointer_pos().is_some() {
         let px = response.interact_pointer_pos().unwrap().x;
-        let t = ((px - (track.left() + radius)) / (track.width() - track.height())).clamp(0.0, 1.0);
-        app.state.provider.thinking_level = ThinkingLevel::from_index((t * step_count).round() as usize);
+        let t = ((px - (track.left() + radius)) / (track.width() - track.height()).max(1.0))
+            .clamp(0.0, 1.0);
+        *level = ThinkingLevel::from_index((t * step_count).round() as usize);
     }
 
+    let ctx = ui.ctx();
+    let active_idx = level.index();
+    let target_frac = active_idx as f32 / step_count;
+    let frac = if reduced_motion {
+        target_frac
+    } else {
+        ctx.animate_value_with_time(ui.id().with((id_salt, "frac")), target_frac, 0.28)
+    };
+    let time = if reduced_motion {
+        0.0
+    } else {
+        ctx.input(|i| i.time as f32)
+    };
+
+    let thumb_x = track.left() + radius + frac * (track.width() - track.height()).max(0.0);
     let painter = ui.painter();
-    let active_idx = app.state.provider.thinking_level.index();
-    let frac = active_idx as f32 / step_count;
-    let thumb_x = track.left() + radius + frac * (track.width() - track.height());
 
-    painter.rect_filled(track, Rounding::same(radius), p.bg_sidebar);
-    painter.rect_stroke(track, Rounding::same(radius), Stroke::new(1.0_f32, p.border));
+    // Soft blue outer glow around filled track scaled by effort
+    if frac > 0.02 {
+        let glow_rect = Rect::from_min_max(
+            Pos2::new(track.left() - 2.0, track.top() - 2.0),
+            Pos2::new((thumb_x + radius + 2.0).min(track.right() + 2.0), track.bottom() + 2.0),
+        );
+        painter.rect_filled(
+            glow_rect,
+            Rounding::same(radius + 2.0),
+            Color32::from_rgba_unmultiplied(64, 178, 255, (14.0 + 30.0 * frac) as u8),
+        );
+    }
 
-    let fill_right = (thumb_x + 4.0).min(track.right());
-    let steps = 20;
+    // Dark recessed track body
+    painter.rect_filled(track, Rounding::same(radius), Color32::from_rgb(16, 20, 18));
+    painter.rect_stroke(
+        track,
+        Rounding::same(radius),
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(46, 78, 66, 120)),
+    );
+
+    // Smooth silky 3-stop gradient pill (#18e6b8 -> #5a9cfa -> #1ad3ef) with exact semicircular left cap
+    let fill_right = (thumb_x + 2.0).min(track.right());
     let total_w = (fill_right - track.left()).max(0.0);
-    if total_w > 4.0 {
+    if total_w > 6.0 && frac > 0.01 {
+        let cy = track.center().y;
+        // Perfect rounded left endcap circle
+        painter.circle_filled(
+            Pos2::new(track.left() + radius, cy),
+            radius - 0.8,
+            slider_gradient_color(0.0),
+        );
+        let steps = 72usize;
         let seg_w = total_w / steps as f32;
         for i in 0..steps {
-            let u = i as f32 / steps as f32;
-            let seg = Rect::from_min_max(
-                Pos2::new(track.left() + i as f32 * seg_w, track.top() + 1.0),
-                Pos2::new(track.left() + (i + 1) as f32 * seg_w + 0.5, track.bottom() - 1.0),
-            );
-            let rnd = if i == 0 {
-                Rounding { nw: radius, sw: radius, ne: 0.0, se: 0.0 }
-            } else if i == steps - 1 {
-                Rounding { nw: 0.0, sw: 0.0, ne: radius, se: radius }
+            let x0 = track.left() + i as f32 * seg_w;
+            let x1 = (x0 + seg_w + 0.9).min(fill_right);
+            let xm = 0.5 * (x0 + x1);
+            let half_h = if xm < track.left() + radius {
+                let d = ((track.left() + radius) - xm).min(radius - 0.8);
+                ((radius - 0.8) * (radius - 0.8) - d * d).max(0.0).sqrt()
             } else {
-                Rounding::ZERO
+                radius - 0.8
             };
-            painter.rect_filled(
-                seg,
-                rnd,
-                Color32::from_rgb(
-                    (20.0 + u * 78.0) as u8,
-                    (212.0 - u * 54.0) as u8,
-                    (196.0 + u * 59.0) as u8,
-                ),
+            if half_h > 0.6 {
+                let u = ((xm - track.left()) / total_w.max(1.0)).clamp(0.0, 1.0);
+                let seg = Rect::from_min_max(Pos2::new(x0, cy - half_h), Pos2::new(x1, cy + half_h));
+                painter.rect_filled(seg, Rounding::ZERO, slider_gradient_color(u * frac.max(0.35)));
+            }
+        }
+
+        // Organically distributed glowing white micro-particles inside filled bar
+        let max_particles = (frac * 26.0).round() as u32;
+        for idx in 1..=max_particles {
+            let h1 = slider_hash(idx * 17 + 3);
+            let h2 = slider_hash(idx * 31 + 11);
+            let h3 = slider_hash(idx * 53 + 29);
+            let h4 = slider_hash(idx * 71 + 41);
+            let drift_speed = 0.03 + 0.05 * h3 + frac * 0.03;
+            let px_u = ((h1 + time * drift_speed).fract()).clamp(0.05, 0.95);
+            let px = track.left() + radius * 0.65 + px_u * (total_w - radius * 1.15).max(4.0);
+            let y_base = (h2 * 2.0 - 1.0) * (radius * 0.72);
+            let py = cy + y_base + (time * (0.7 + h3 * 1.1) + h4 * TAU).sin() * 1.8;
+            let pr = if h4 > 0.66 { 1.75 } else if h4 > 0.3 { 1.25 } else { 0.95 };
+            let twinkle = 0.45 + 0.55 * (time * (2.0 + h3 * 2.2) + h4 * 12.0).sin();
+            let alpha = (115.0 + 135.0 * twinkle).clamp(80.0, 255.0) as u8;
+            painter.circle_filled(
+                Pos2::new(px, py),
+                pr + 1.0,
+                Color32::from_rgba_unmultiplied(210, 246, 255, alpha / 3),
+            );
+            painter.circle_filled(
+                Pos2::new(px, py),
+                pr,
+                Color32::from_rgba_unmultiplied(246, 252, 255, alpha),
             );
         }
     }
 
+    // Unselected step dots (3 subtle gray dots matching reference)
     for i in 0..=3 {
         let dx = track.left() + radius + (i as f32 / step_count) * (track.width() - track.height());
-        if i > active_idx {
-            painter.circle_filled(Pos2::new(dx, track.center().y), 2.0, p.text_muted);
+        if dx > thumb_x + radius * 0.85 {
+            painter.circle_filled(
+                Pos2::new(dx, track.center().y),
+                1.8,
+                Color32::from_rgb(108, 114, 120),
+            );
         }
     }
 
+    // Glowing white circular knob with cobalt outer rim halo
+    let knob_c = Pos2::new(thumb_x, track.center().y);
     painter.circle_filled(
-        Pos2::new(thumb_x, track.center().y),
-        radius + 1.5,
-        Color32::from_rgba_unmultiplied(110, 175, 255, 90),
+        knob_c,
+        radius + 2.8,
+        Color32::from_rgba_unmultiplied(92, 152, 255, 78),
     );
     painter.circle_filled(
-        Pos2::new(thumb_x, track.center().y),
-        radius - 1.5,
-        Color32::from_rgb(236, 242, 255),
+        knob_c,
+        radius + 0.4,
+        Color32::from_rgb(90, 148, 248),
     );
+    painter.circle_filled(
+        knob_c,
+        radius - 1.3,
+        Color32::from_rgb(240, 246, 255),
+    );
+}
+
+fn slider_gradient_color(t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let lerp = |a: f32, b: f32, u: f32| (a + (b - a) * u).clamp(0.0, 255.0) as u8;
+    // Stops measured from image_5.png: #18e6b8 -> #5a9cfa -> #1ad3ef
+    if t < 0.48 {
+        let u = t / 0.48;
+        Color32::from_rgb(lerp(24.0, 90.0, u), lerp(230.0, 156.0, u), lerp(184.0, 250.0, u))
+    } else {
+        let u = (t - 0.48) / 0.52;
+        Color32::from_rgb(lerp(90.0, 26.0, u), lerp(156.0, 211.0, u), lerp(250.0, 239.0, u))
+    }
 }
 
 pub fn render_permissions_menu(app: &mut OrbitApp, ctx: &egui::Context) {

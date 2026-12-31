@@ -982,6 +982,11 @@ impl eframe::App for OrbitApp {
             || self.customizations_rx.is_some()
         {
             ctx.request_repaint();
+        } else if self.show_model_menu && !self.state.reduced_motion {
+            // Smooth 60fps for PRISM-118 orb/waveform & particle slider animations
+            ctx.request_repaint_after(Duration::from_millis(16));
+        } else if self.state.reduced_motion {
+            ctx.request_repaint_after(Duration::from_millis(250));
         } else {
             // Smooth ~30fps animation for the colorful black hole logo icon
             ctx.request_repaint_after(Duration::from_millis(33));

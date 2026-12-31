@@ -307,6 +307,22 @@ impl ThemeMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ModelSelectorStyle {
+    #[default]
+    PeriodicTable,
+    Classic,
+}
+
+impl ModelSelectorStyle {
+    pub fn label(self) -> &'static str {
+        match self {
+            ModelSelectorStyle::PeriodicTable => "Tabla periódica",
+            ModelSelectorStyle::Classic => "Clásico",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UsageMetrics {
     pub tokens_per_sec: f32,
@@ -893,6 +909,10 @@ pub struct AppStateData {
     pub keep_in_background: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub model_selector_style: ModelSelectorStyle,
+    #[serde(default)]
+    pub reduced_motion: bool,
     // Legacy fields preserved for backward compatibility when loading older state.json
     #[serde(default)]
     pub permissions: Option<PermissionMode>,
@@ -1093,6 +1113,8 @@ impl AppStateData {
             prevent_sleep: false,
             keep_in_background: false,
             auto_check_updates: true,
+            model_selector_style: ModelSelectorStyle::PeriodicTable,
+            reduced_motion: false,
             permissions: None,
             default_permissions: None,
         }
