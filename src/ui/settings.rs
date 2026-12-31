@@ -625,7 +625,7 @@ fn render_appearance_section(app: &mut OrbitApp, ui: &mut egui::Ui, p: &Palette)
         ui,
         p,
         "Aspecto",
-        "Personaliza el tema base, fondos personalizados estáticos o animados (GIF / procedurales), transparencia de la barra de chats y contraste automático de texto.",
+        "Personaliza el tema base, fondos espaciales realistas integrados o tus propios archivos (.png, .jpg, .gif, .mp4), transparencia y contraste automático.",
     );
 
     group_title(ui, p, "Tema base");
@@ -759,7 +759,7 @@ fn render_appearance_section(app: &mut OrbitApp, ui: &mut egui::Ui, p: &Palette)
             ui,
             p,
             "Animaciones activas",
-            "Reproduce GIFs animados y efectos procedurales (Aurora, Órbita estelar, Gradiente vivo).",
+            "Reproduce GIFs/MP4, movimiento sutil, destellos y meteoros sobre los fondos espaciales.",
             |ui| {
                 if toggle_switch(ui, &mut app.state.background.animation_enabled, p).changed() {
                     app.persist();

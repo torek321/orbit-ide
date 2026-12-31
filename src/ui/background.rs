@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, Stroke, TextureHandle, TextureOptions, Vec2};
+use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
 use image::codecs::gif::GifDecoder;
 use image::imageops::FilterType;
 use image::{AnimationDecoder, DynamicImage};
@@ -62,6 +62,7 @@ pub struct BackgroundEngine {
     last_frame_swap: Instant,
     started_at: Instant,
     video: Option<ActiveVideo>,
+    active_preset: Option<(BackgroundKind, TextureHandle, f32)>,
     pub avg_luminance: Option<f32>,
     pub load_error: Option<String>,
     pub is_animated_file: bool,
@@ -83,6 +84,7 @@ impl BackgroundEngine {
             last_frame_swap: Instant::now(),
             started_at: Instant::now(),
             video: None,
+            active_preset: None,
             avg_luminance: None,
             load_error: None,
             is_animated_file: false,
@@ -92,19 +94,24 @@ impl BackgroundEngine {
 
     pub fn effective_luminance(&self, cfg: &CustomBackgroundConfig, base_is_light: bool) -> Option<f32> {
         let dim = cfg.dim_opacity.clamp(0.0, 0.90);
+        let measured = self
+            .active_preset
+            .as_ref()
+            .filter(|(k, _, _)| *k == cfg.kind)
+            .map(|(_, _, l)| *l);
         let raw = match cfg.kind {
             BackgroundKind::None => return None,
             BackgroundKind::CustomImage => {
                 self.avg_luminance.unwrap_or(if base_is_light { 0.80 } else { 0.14 })
             }
-            BackgroundKind::AnimatedAurora => 0.11,
-            BackgroundKind::AnimatedStarfield => 0.06,
+            BackgroundKind::AnimatedAurora => measured.unwrap_or(0.06),
+            BackgroundKind::AnimatedStarfield => measured.unwrap_or(0.09),
             BackgroundKind::AnimatedGradient => 0.18,
-            BackgroundKind::AnimatedBlackHole => 0.09,
-            BackgroundKind::AnimatedSaturn => 0.11,
-            BackgroundKind::AnimatedNebula => 0.13,
-            BackgroundKind::AnimatedSolarSystem => 0.08,
-            BackgroundKind::AnimatedMeteorShower => 0.07,
+            BackgroundKind::AnimatedBlackHole => measured.unwrap_or(0.11),
+            BackgroundKind::AnimatedSaturn => measured.unwrap_or(0.08),
+            BackgroundKind::AnimatedNebula => measured.unwrap_or(0.26),
+            BackgroundKind::AnimatedSolarSystem => measured.unwrap_or(0.10),
+            BackgroundKind::AnimatedMeteorShower => measured.unwrap_or(0.12),
         };
         let eff = raw * (1.0 - dim) + 0.04 * dim;
         Some(eff.clamp(0.0, 1.0))
@@ -299,52 +306,46 @@ impl BackgroundEngine {
                     painter.image(tex.id(), rect, uv, Color32::WHITE);
                 }
             }
-            BackgroundKind::AnimatedAurora => {
-                paint_aurora(&painter, rect, t);
-                if cfg.animation_enabled {
-                    ctx.request_repaint_after(Duration::from_millis(33));
-                }
-            }
-            BackgroundKind::AnimatedStarfield => {
-                paint_starfield(&painter, rect, t);
-                if cfg.animation_enabled {
-                    ctx.request_repaint_after(Duration::from_millis(33));
-                }
-            }
-            BackgroundKind::AnimatedBlackHole => {
-                space_bg::paint_black_hole(&painter, rect, t);
-                if cfg.animation_enabled {
-                    ctx.request_repaint_after(Duration::from_millis(33));
-                }
-            }
-            BackgroundKind::AnimatedSaturn => {
-                space_bg::paint_saturn(&painter, rect, t);
-                if cfg.animation_enabled {
-                    ctx.request_repaint_after(Duration::from_millis(33));
-                }
-            }
-            BackgroundKind::AnimatedNebula => {
-                space_bg::paint_nebula(&painter, rect, t);
-                if cfg.animation_enabled {
-                    ctx.request_repaint_after(Duration::from_millis(33));
-                }
-            }
-            BackgroundKind::AnimatedSolarSystem => {
-                space_bg::paint_solar_system(&painter, rect, t);
-                if cfg.animation_enabled {
-                    ctx.request_repaint_after(Duration::from_millis(33));
-                }
-            }
-            BackgroundKind::AnimatedMeteorShower => {
-                space_bg::paint_meteor_shower(&painter, rect, t);
-                if cfg.animation_enabled {
-                    ctx.request_repaint_after(Duration::from_millis(33));
-                }
-            }
             BackgroundKind::AnimatedGradient => {
                 paint_animated_gradient(&painter, rect, t);
                 if cfg.animation_enabled {
                     ctx.request_repaint_after(Duration::from_millis(40));
+                }
+            }
+            preset_kind => {
+                self.ensure_preset_loaded(ctx, preset_kind);
+                if let Some((k, tex, _)) = &self.active_preset {
+                    if *k == preset_kind {
+                        let uv = compute_cover_uv_animated(
+                            rect.size(),
+                            tex.size_vec2(),
+                            t,
+                            cfg.animation_enabled,
+                        );
+                        painter.image(tex.id(), rect, uv, Color32::WHITE);
+                        if cfg.animation_enabled {
+                            match preset_kind {
+                                BackgroundKind::AnimatedMeteorShower => {
+                                    space_bg::paint_ambient_twinkles(&painter, rect, t, 55, 500);
+                                    space_bg::paint_shooting_stars(&painter, rect, t);
+                                }
+                                BackgroundKind::AnimatedBlackHole => {
+                                    space_bg::paint_ambient_twinkles(&painter, rect, t, 40, 100);
+                                }
+                                BackgroundKind::AnimatedNebula | BackgroundKind::AnimatedStarfield => {
+                                    space_bg::paint_ambient_twinkles(&painter, rect, t, 65, 300);
+                                }
+                                BackgroundKind::AnimatedSaturn | BackgroundKind::AnimatedSolarSystem => {
+                                    space_bg::paint_ambient_twinkles(&painter, rect, t, 36, 200);
+                                }
+                                BackgroundKind::AnimatedAurora => {
+                                    space_bg::paint_ambient_twinkles(&painter, rect, t, 30, 600);
+                                }
+                                _ => {}
+                            }
+                            ctx.request_repaint_after(Duration::from_millis(33));
+                        }
+                    }
                 }
             }
         }
@@ -355,19 +356,37 @@ impl BackgroundEngine {
         }
     }
 
+    fn ensure_preset_loaded(&mut self, ctx: &egui::Context, kind: BackgroundKind) {
+        if self.active_preset.as_ref().map(|(k, _, _)| *k) == Some(kind) {
+            return;
+        }
+        let Some(bytes) = space_bg::preset_jpeg_bytes(kind) else {
+            return;
+        };
+        if let Ok(img) = image::load_from_memory(bytes) {
+            let rgba = img.to_rgba8();
+            let w = rgba.width() as usize;
+            let h = rgba.height() as usize;
+            let luma = sample_luminance(rgba.as_raw(), w, h);
+            let ci = ColorImage::from_rgba_unmultiplied([w, h], rgba.as_raw());
+            let tex = ctx.load_texture("orbit_bg_preset", ci, TextureOptions::LINEAR);
+            self.active_preset = Some((kind, tex, luma));
+        }
+    }
+
     pub fn status_label(&self, cfg: &CustomBackgroundConfig) -> String {
         if let Some(err) = &self.load_error {
             return err.clone();
         }
         match cfg.kind {
             BackgroundKind::None => "Sin fondo personalizado".to_string(),
-            BackgroundKind::AnimatedAurora => "Fondo animado: Aurora (mallas suaves en Rust)".to_string(),
-            BackgroundKind::AnimatedStarfield => "Fondo animado: Órbita estelar".to_string(),
-            BackgroundKind::AnimatedBlackHole => "Fondo animado: Agujero negro (disco de acreción)".to_string(),
-            BackgroundKind::AnimatedSaturn => "Fondo animado: Saturno y anillos (Titán en órbita)".to_string(),
-            BackgroundKind::AnimatedNebula => "Fondo animado: Nebulosa cósmica".to_string(),
-            BackgroundKind::AnimatedSolarSystem => "Fondo animado: Sistema solar en órbita".to_string(),
-            BackgroundKind::AnimatedMeteorShower => "Fondo animado: Lluvia de meteoros y Vía Láctea".to_string(),
+            BackgroundKind::AnimatedAurora => "Foto real: Aurora boreal desde la EEI (NASA iss035e008716)".to_string(),
+            BackgroundKind::AnimatedStarfield => "Foto real: Campo Profundo SMACS 0723 (NASA/ESA/CSA JWST)".to_string(),
+            BackgroundKind::AnimatedBlackHole => "Fondo realista: Agujero negro con disco de acreción relativista (16:9)".to_string(),
+            BackgroundKind::AnimatedSaturn => "Foto real: Saturno en eclipse (NASA/JPL Cassini PIA17172)".to_string(),
+            BackgroundKind::AnimatedNebula => "Foto real: Nebulosa de Carina (NASA/ESA/CSA JWST NIRCam)".to_string(),
+            BackgroundKind::AnimatedSolarSystem => "Fondo realista: Sistema Solar en espacio profundo (16:9)".to_string(),
+            BackgroundKind::AnimatedMeteorShower => "Foto real: Lluvia de Perseidas y Vía Láctea (NASA NHQ202108100009)".to_string(),
             BackgroundKind::AnimatedGradient => "Fondo animado: Gradiente vivo".to_string(),
             BackgroundKind::CustomImage => {
                 if let Some(v) = &self.video {
@@ -720,6 +739,26 @@ fn compute_cover_uv(rect_size: Vec2, tex_size: Vec2) -> Rect {
     }
 }
 
+fn compute_cover_uv_animated(rect_size: Vec2, tex_size: Vec2, t: f32, animate: bool) -> Rect {
+    let base = compute_cover_uv(rect_size, tex_size);
+    if !animate {
+        return base;
+    }
+    // Gentle Ken Burns breathing zoom (1.00..1.055) + slow drift safely inside the zoom margin.
+    let zoom = 1.028 + 0.025 * (t * 0.11).sin();
+    let base_w = base.width();
+    let base_h = base.height();
+    let w = base_w / zoom;
+    let h = base_h / zoom;
+    let margin_x = (base_w - w) * 0.5;
+    let margin_y = (base_h - h) * 0.5;
+    let dx = margin_x * 0.65 * (t * 0.075).sin();
+    let dy = margin_y * 0.65 * (t * 0.058 + 1.1).cos();
+    let cx = base.center().x + dx;
+    let cy = base.center().y + dy;
+    Rect::from_center_size(Pos2::new(cx, cy), Vec2::new(w, h))
+}
+
 pub(crate) fn paint_soft_glow_orb(
     painter: &egui::Painter,
     center: Pos2,
@@ -752,123 +791,6 @@ pub(crate) fn paint_soft_glow_orb(
         }
     }
     painter.add(egui::Shape::mesh(mesh));
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn paint_aurora_ribbon(
-    painter: &egui::Painter,
-    rect: Rect,
-    y_base: f32,
-    amp: f32,
-    half_height: f32,
-    freq: f32,
-    phase: f32,
-    rgb: (u8, u8, u8),
-    peak_alpha: u8,
-) {
-    let steps = 56usize;
-    let mut mesh = egui::Mesh::default();
-    let edge_col = Color32::from_rgba_unmultiplied(rgb.0, rgb.1, rgb.2, 0);
-    let mid_col = Color32::from_rgba_unmultiplied(rgb.0, rgb.1, rgb.2, peak_alpha);
-    let white_uv = egui::pos2(0.0, 0.0);
-
-    for s in 0..=steps {
-        let u = s as f32 / steps as f32;
-        let x = rect.left() + u * rect.width();
-        let wave = (u * TAU * freq + phase).sin() * amp * rect.height()
-            + (u * TAU * (freq * 0.5) - phase * 0.65).cos() * (amp * 0.45) * rect.height();
-        let y_mid = rect.top() + rect.height() * y_base + wave;
-        let local_hh =
-            half_height * rect.height() * (0.82 + 0.18 * (u * TAU * 0.9 + phase * 0.5).sin());
-
-        mesh.vertices.push(egui::epaint::Vertex {
-            pos: Pos2::new(x, y_mid - local_hh),
-            uv: white_uv,
-            color: edge_col,
-        });
-        mesh.vertices.push(egui::epaint::Vertex {
-            pos: Pos2::new(x, y_mid),
-            uv: white_uv,
-            color: mid_col,
-        });
-        mesh.vertices.push(egui::epaint::Vertex {
-            pos: Pos2::new(x, y_mid + local_hh),
-            uv: white_uv,
-            color: edge_col,
-        });
-
-        if s > 0 {
-            let base = (s * 3) as u32;
-            let prev = base - 3;
-            mesh.indices
-                .extend_from_slice(&[prev, base, prev + 1, prev + 1, base, base + 1]);
-            mesh.indices
-                .extend_from_slice(&[prev + 1, base + 1, prev + 2, prev + 2, base + 1, base + 2]);
-        }
-    }
-    painter.add(egui::Shape::mesh(mesh));
-}
-
-fn paint_aurora(painter: &egui::Painter, rect: Rect, t: f32) {
-    painter.rect_filled(rect, 0.0, Color32::from_rgb(7, 11, 20));
-    paint_aurora_ribbon(painter, rect, 0.30, 0.07, 0.18, 1.15, t * 0.45, (32, 208, 168), 64);
-    paint_aurora_ribbon(painter, rect, 0.46, 0.085, 0.21, 0.95, t * 0.34 + 2.1, (54, 152, 242), 56);
-    paint_aurora_ribbon(painter, rect, 0.62, 0.075, 0.19, 1.25, t * 0.39 + 4.3, (146, 92, 242), 48);
-
-    let cx = rect.center().x + (t * 0.22).sin() * rect.width() * 0.24;
-    let cy = rect.top() + rect.height() * 0.30 + (t * 0.18).cos() * rect.height() * 0.12;
-    paint_soft_glow_orb(
-        painter,
-        Pos2::new(cx, cy),
-        rect.height().max(rect.width()) * 0.30,
-        (44, 198, 224),
-        10.0,
-    );
-    let cx2 = rect.center().x - (t * 0.17).cos() * rect.width() * 0.22;
-    let cy2 = rect.top() + rect.height() * 0.68 + (t * 0.15).sin() * rect.height() * 0.10;
-    paint_soft_glow_orb(
-        painter,
-        Pos2::new(cx2, cy2),
-        rect.height().max(rect.width()) * 0.28,
-        (124, 88, 236),
-        8.0,
-    );
-}
-
-fn paint_starfield(painter: &egui::Painter, rect: Rect, t: f32) {
-    painter.rect_filled(rect, 0.0, Color32::from_rgb(7, 9, 16));
-    let center = rect.center();
-    paint_soft_glow_orb(painter, center, rect.width().max(rect.height()) * 0.45, (42, 92, 192), 9.0);
-    let max_r = rect.width().min(rect.height()) * 0.56;
-    for ring in 1..=3 {
-        let r = max_r * (ring as f32 * 0.28);
-        painter.circle_stroke(
-            center,
-            r,
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(90, 145, 220, 26)),
-        );
-    }
-    for i in 0..95usize {
-        let seed = i as f32;
-        let speed = 0.012 + ((i % 7) as f32) * 0.004;
-        let x_norm = ((seed * 0.618_034 + t * speed * 0.25) % 1.0 + 1.0) % 1.0;
-        let y_norm = ((seed * 0.381_966 + (t * speed * 0.12).sin() * 0.015) % 1.0 + 1.0) % 1.0;
-        let twinkle = 0.45 + 0.55 * (t * (1.2 + (i % 5) as f32 * 0.4) + seed).sin().abs();
-        let size = 1.0 + (i % 3) as f32 * 0.7;
-        let alpha = (twinkle * 175.0) as u8;
-        let col = if i % 9 == 0 {
-            Color32::from_rgba_unmultiplied(96, 210, 255, alpha)
-        } else if i % 13 == 0 {
-            Color32::from_rgba_unmultiplied(180, 145, 255, alpha)
-        } else {
-            Color32::from_rgba_unmultiplied(230, 238, 255, alpha)
-        };
-        painter.circle_filled(
-            Pos2::new(rect.left() + x_norm * rect.width(), rect.top() + y_norm * rect.height()),
-            size,
-            col,
-        );
-    }
 }
 
 fn paint_animated_gradient(painter: &egui::Painter, rect: Rect, t: f32) {
@@ -955,5 +877,29 @@ mod tests {
         let (w, h, fps) = parse_ffmpeg_resolution_and_fps(sample);
         assert_eq!((w, h), (1920, 1080));
         assert_eq!(fps, 24.0);
+    }
+
+    #[test]
+    fn all_embedded_space_presets_decode_cleanly() {
+        let presets = [
+            BackgroundKind::AnimatedBlackHole,
+            BackgroundKind::AnimatedSaturn,
+            BackgroundKind::AnimatedNebula,
+            BackgroundKind::AnimatedSolarSystem,
+            BackgroundKind::AnimatedMeteorShower,
+            BackgroundKind::AnimatedAurora,
+            BackgroundKind::AnimatedStarfield,
+        ];
+        for kind in presets {
+            let bytes = space_bg::preset_jpeg_bytes(kind).expect("preset bytes present");
+            let img = image::load_from_memory(bytes).expect("preset JPEG decodes");
+            let rgba = img.to_rgba8();
+            assert_eq!(rgba.width(), 1440);
+            assert_eq!(rgba.height(), 810);
+            let luma = sample_luminance(rgba.as_raw(), rgba.width() as usize, rgba.height() as usize);
+            assert!((0.01..=0.55).contains(&luma), "{kind:?} luminance {luma}");
+            let uv = compute_cover_uv_animated(Vec2::new(1400.0, 900.0), Vec2::new(1440.0, 810.0), 4.2, true);
+            assert!(uv.left() >= 0.0 && uv.right() <= 1.0 && uv.top() >= 0.0 && uv.bottom() <= 1.0);
+        }
     }
 }
