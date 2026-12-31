@@ -33,8 +33,27 @@ impl ProviderKind {
         match self {
             ProviderKind::OpenAiCompatible => "gpt-4o",
             ProviderKind::Anthropic => "claude-3-7-sonnet-latest",
-            ProviderKind::Gemini => "gemini-2.5-pro",
+            ProviderKind::Gemini => "gemini-4-neon",
             ProviderKind::Ollama => "qwen2.5-coder:latest",
+        }
+    }
+
+    pub fn suggested_models(&self) -> &'static [&'static str] {
+        match self {
+            ProviderKind::Gemini => &[
+                "gemini-4-neon",
+                "gemini-helium",
+                "gemini-4-carbon",
+                "gemini-4-hydrogen",
+                "gemini-3.5-flash-lite",
+            ],
+            ProviderKind::OpenAiCompatible => &["gpt-4o", "gpt-4.1", "o3-mini"],
+            ProviderKind::Anthropic => &["claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"],
+            ProviderKind::Ollama => &[
+                "qwen2.5-coder:latest",
+                "llama3.3:latest",
+                "deepseek-coder-v2:latest",
+            ],
         }
     }
 

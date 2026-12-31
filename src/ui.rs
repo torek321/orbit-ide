@@ -809,6 +809,15 @@ impl OrbitApp {
                 ui.text_edit_singleline(&mut self.state.provider.base_url);
                 ui.label("Modelo:");
                 ui.text_edit_singleline(&mut self.state.provider.model);
+                ui.horizontal_wrapped(|ui| {
+                    for preset in self.state.provider.kind.suggested_models() {
+                        let is_selected = self.state.provider.model == *preset;
+                        if ui.selectable_label(is_selected, *preset).clicked() {
+                            self.state.provider.model = (*preset).to_string();
+                        }
+                    }
+                });
+                ui.add_space(4.0);
                 ui.label("API Key (no necesaria para Ollama local):");
                 ui.add(egui::TextEdit::singleline(&mut self.state.provider.api_key).password(true));
                 ui.add(
