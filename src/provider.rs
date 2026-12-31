@@ -1,0 +1,440 @@
+use std::sync::mpsc::Sender;
+use std::time::Duration;
+
+use reqwest::blocking::Client;
+use serde_json::{json, Value};
+
+use crate::tools::{anthropic_tool_schemas, execute_tool, gemini_tool_schemas, openai_tool_schemas};
+use crate::types::{AgentEvent, ChatMessage, ProviderConfig, ProviderKind, Role};
+
+pub fn run_agent_turn(
+    config: ProviderConfig,
+    workspace: String,
+    system_prompt: String,
+    history: Vec<ChatMessage>,
+    user_input: String,
+    tx: Sender<AgentEvent>,
+) {
+    // Built-in local slash commands work even without an API key
+    if let Some(result) = try_local_slash_command(&workspace, &user_input, &tx) {
+        let _ = tx.send(AgentEvent::Finished(result));
+        return;
+    }
+
+    if config.kind != ProviderKind::Ollama && config.api_key.trim().is_empty() {
+        let msg = format!(
+            "No hay API key configurada para **{}**.\n\n\
+             Puedes:\n\
+             1. Abrir **Ajustes** y pegar tu API key (o cambiar a **Ollama Local**).\n\
+             2. O probar ya mismo las herramientas locales con comandos rápidos:\n\
+             • `/ls .`\n\
+             • `/read Cargo.toml`\n\
+             • `/search fn main`\n\
+             • `/run cargo --version`",
+            config.kind.label()
+        );
+        let _ = tx.send(AgentEvent::MessageAdded(ChatMessage::new(Role::Assistant, msg)));
+        let _ = tx.send(AgentEvent::Finished(Ok(())));
+        return;
+    }
+
+    let client = match Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = tx.send(AgentEvent::Finished(Err(format!("HTTP client error: {e}"))));
+            return;
+        }
+    };
+
+    let res = match config.kind {
+        ProviderKind::OpenAiCompatible | ProviderKind::Ollama => {
+            run_openai_loop(&client, &config, &workspace, &system_prompt, &history, &user_input, &tx)
+        }
+        ProviderKind::Anthropic => {
+            run_anthropic_loop(&client, &config, &workspace, &system_prompt, &history, &user_input, &tx)
+        }
+        ProviderKind::Gemini => {
+            run_gemini_loop(&client, &config, &workspace, &system_prompt, &history, &user_input, &tx)
+        }
+    };
+
+    let _ = tx.send(AgentEvent::Finished(res));
+}
+
+fn try_local_slash_command(
+    workspace: &str,
+    input: &str,
+    tx: &Sender<AgentEvent>,
+) -> Option<Result<(), String>> {
+    let trimmed = input.trim();
+    let (tool, args) = if let Some(rest) = trimmed.strip_prefix("/ls") {
+        let p = rest.trim();
+        ("list_dir", json!({ "path": if p.is_empty() { "." } else { p } }))
+    } else if let Some(rest) = trimmed.strip_prefix("/read ") {
+        ("read_file", json!({ "path": rest.trim() }))
+    } else if let Some(rest) = trimmed.strip_prefix("/search ") {
+        ("search_text", json!({ "query": rest.trim(), "path": "." }))
+    } else if let Some(rest) = trimmed.strip_prefix("/run ") {
+        ("run_command", json!({ "command": rest.trim() }))
+    } else {
+        return None;
+    };
+
+    let _ = tx.send(AgentEvent::Status(format!("Ejecutando herramienta {tool}...")));
+    let out = execute_tool(workspace, tool, &args);
+    let summary = format!("```text\n{}\n```", out.record.output);
+    let _ = tx.send(AgentEvent::ToolExecuted(out.record));
+    if let Some(art) = out.artifact {
+        let _ = tx.send(AgentEvent::ArtifactCreated(art));
+    }
+    if let Some(steps) = out.steps {
+        let _ = tx.send(AgentEvent::StepUpdate(steps));
+    }
+    let _ = tx.send(AgentEvent::MessageAdded(ChatMessage::tool(tool, summary)));
+    Some(Ok(()))
+}
+
+fn run_openai_loop(
+    client: &Client,
+    config: &ProviderConfig,
+    workspace: &str,
+    system_prompt: &str,
+    history: &[ChatMessage],
+    user_input: &str,
+    tx: &Sender<AgentEvent>,
+) -> Result<(), String> {
+    let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
+    let mut messages = vec![json!({ "role": "system", "content": system_prompt })];
+
+    for m in history {
+        match m.role {
+            Role::User => messages.push(json!({ "role": "user", "content": m.content })),
+            Role::Assistant => messages.push(json!({ "role": "assistant", "content": m.content })),
+            _ => {}
+        }
+    }
+    messages.push(json!({ "role": "user", "content": user_input }));
+
+    let tools = openai_tool_schemas();
+
+    for round in 0..config.max_tool_rounds.max(1) {
+        let _ = tx.send(AgentEvent::Status(format!(
+            "Consultando {} (paso {})...",
+            config.model,
+            round + 1
+        )));
+
+        let body = json!({
+            "model": config.model,
+            "temperature": config.temperature,
+            "messages": messages,
+            "tools": tools,
+            "tool_choice": "auto"
+        });
+
+        let mut req = client.post(&url).json(&body);
+        if !config.api_key.trim().is_empty() {
+            req = req.bearer_auth(config.api_key.trim());
+        }
+
+        let resp = req.send().map_err(|e| format!("Network error: {e}"))?;
+        let status = resp.status();
+        let val: Value = resp
+            .json()
+            .map_err(|e| format!("Invalid JSON response ({status}): {e}"))?;
+
+        if !status.is_success() {
+            return Err(format!("API error ({status}): {val}"));
+        }
+
+        let msg = val
+            .pointer("/choices/0/message")
+            .ok_or_else(|| format!("Unexpected response shape: {val}"))?
+            .clone();
+
+        if let Some(content) = msg.get("content").and_then(|c| c.as_str()) {
+            if !content.trim().is_empty() {
+                let _ = tx.send(AgentEvent::MessageAdded(ChatMessage::new(
+                    Role::Assistant,
+                    content,
+                )));
+            }
+        }
+
+        let tool_calls = msg
+            .get("tool_calls")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        messages.push(msg);
+
+        if tool_calls.is_empty() {
+            return Ok(());
+        }
+
+        for tc in tool_calls {
+            let call_id = tc.get("id").and_then(|v| v.as_str()).unwrap_or("call_0");
+            let fn_name = tc
+                .pointer("/function/name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let args_raw = tc
+                .pointer("/function/arguments")
+                .and_then(|v| v.as_str())
+                .unwrap_or("{}");
+            let args_val: Value = serde_json::from_str(args_raw).unwrap_or_else(|_| json!({}));
+
+            let _ = tx.send(AgentEvent::Status(format!("Ejecutando {fn_name}...")));
+            let exec = execute_tool(workspace, fn_name, &args_val);
+            let tool_out = exec.record.output.clone();
+
+            let _ = tx.send(AgentEvent::ToolExecuted(exec.record));
+            if let Some(art) = exec.artifact {
+                let _ = tx.send(AgentEvent::ArtifactCreated(art));
+            }
+            if let Some(steps) = exec.steps {
+                let _ = tx.send(AgentEvent::StepUpdate(steps));
+            }
+
+            messages.push(json!({
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": tool_out
+            }));
+        }
+    }
+
+    Err("Se alcanzó el límite máximo de iteraciones de herramientas.".to_string())
+}
+
+fn run_anthropic_loop(
+    client: &Client,
+    config: &ProviderConfig,
+    workspace: &str,
+    system_prompt: &str,
+    history: &[ChatMessage],
+    user_input: &str,
+    tx: &Sender<AgentEvent>,
+) -> Result<(), String> {
+    let url = format!("{}/messages", config.base_url.trim_end_matches('/'));
+    let mut messages = Vec::new();
+    for m in history {
+        match m.role {
+            Role::User => messages.push(json!({ "role": "user", "content": m.content })),
+            Role::Assistant => messages.push(json!({ "role": "assistant", "content": m.content })),
+            _ => {}
+        }
+    }
+    messages.push(json!({ "role": "user", "content": user_input }));
+
+    let tools = anthropic_tool_schemas();
+
+    for round in 0..config.max_tool_rounds.max(1) {
+        let _ = tx.send(AgentEvent::Status(format!(
+            "Consultando Claude ({}, paso {})...",
+            config.model,
+            round + 1
+        )));
+
+        let body = json!({
+            "model": config.model,
+            "max_tokens": 4096,
+            "temperature": config.temperature,
+            "system": system_prompt,
+            "messages": messages,
+            "tools": tools
+        });
+
+        let resp = client
+            .post(&url)
+            .header("x-api-key", config.api_key.trim())
+            .header("anthropic-version", "2023-06-01")
+            .json(&body)
+            .send()
+            .map_err(|e| format!("Network error: {e}"))?;
+
+        let status = resp.status();
+        let val: Value = resp
+            .json()
+            .map_err(|e| format!("Invalid JSON response ({status}): {e}"))?;
+
+        if !status.is_success() {
+            return Err(format!("Anthropic API error ({status}): {val}"));
+        }
+
+        let content_blocks = val
+            .get("content")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        let mut tool_results = Vec::new();
+        for block in &content_blocks {
+            match block.get("type").and_then(|t| t.as_str()).unwrap_or("") {
+                "text" => {
+                    if let Some(txt) = block.get("text").and_then(|t| t.as_str()) {
+                        if !txt.trim().is_empty() {
+                            let _ = tx.send(AgentEvent::MessageAdded(ChatMessage::new(
+                                Role::Assistant,
+                                txt,
+                            )));
+                        }
+                    }
+                }
+                "tool_use" => {
+                    let id = block.get("id").and_then(|v| v.as_str()).unwrap_or("tu_0");
+                    let name = block.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
+
+                    let _ = tx.send(AgentEvent::Status(format!("Ejecutando {name}...")));
+                    let exec = execute_tool(workspace, name, &input);
+                    let tool_out = exec.record.output.clone();
+
+                    let _ = tx.send(AgentEvent::ToolExecuted(exec.record));
+                    if let Some(art) = exec.artifact {
+                        let _ = tx.send(AgentEvent::ArtifactCreated(art));
+                    }
+                    if let Some(steps) = exec.steps {
+                        let _ = tx.send(AgentEvent::StepUpdate(steps));
+                    }
+
+                    tool_results.push(json!({
+                        "type": "tool_result",
+                        "tool_use_id": id,
+                        "content": tool_out
+                    }));
+                }
+                _ => {}
+            }
+        }
+
+        messages.push(json!({ "role": "assistant", "content": content_blocks }));
+        if tool_results.is_empty() {
+            return Ok(());
+        }
+        messages.push(json!({ "role": "user", "content": tool_results }));
+    }
+
+    Err("Se alcanzó el límite máximo de iteraciones de herramientas.".to_string())
+}
+
+fn run_gemini_loop(
+    client: &Client,
+    config: &ProviderConfig,
+    workspace: &str,
+    system_prompt: &str,
+    history: &[ChatMessage],
+    user_input: &str,
+    tx: &Sender<AgentEvent>,
+) -> Result<(), String> {
+    let url = format!(
+        "{}/models/{}:generateContent?key={}",
+        config.base_url.trim_end_matches('/'),
+        config.model,
+        config.api_key.trim()
+    );
+
+    let mut contents = Vec::new();
+    for m in history {
+        match m.role {
+            Role::User => contents.push(json!({
+                "role": "user",
+                "parts": [{ "text": m.content }]
+            })),
+            Role::Assistant => contents.push(json!({
+                "role": "model",
+                "parts": [{ "text": m.content }]
+            })),
+            _ => {}
+        }
+    }
+    contents.push(json!({
+        "role": "user",
+        "parts": [{ "text": user_input }]
+    }));
+
+    let tools = gemini_tool_schemas();
+
+    for round in 0..config.max_tool_rounds.max(1) {
+        let _ = tx.send(AgentEvent::Status(format!(
+            "Consultando Gemini ({}, paso {})...",
+            config.model,
+            round + 1
+        )));
+
+        let body = json!({
+            "systemInstruction": { "parts": [{ "text": system_prompt }] },
+            "contents": contents,
+            "tools": tools,
+            "generationConfig": { "temperature": config.temperature }
+        });
+
+        let resp = client
+            .post(&url)
+            .json(&body)
+            .send()
+            .map_err(|e| format!("Network error: {e}"))?;
+
+        let status = resp.status();
+        let val: Value = resp
+            .json()
+            .map_err(|e| format!("Invalid JSON response ({status}): {e}"))?;
+
+        if !status.is_success() {
+            return Err(format!("Gemini API error ({status}): {val}"));
+        }
+
+        let parts = val
+            .pointer("/candidates/0/content/parts")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        let mut fn_responses = Vec::new();
+        for part in &parts {
+            if let Some(txt) = part.get("text").and_then(|t| t.as_str()) {
+                if !txt.trim().is_empty() {
+                    let _ = tx.send(AgentEvent::MessageAdded(ChatMessage::new(
+                        Role::Assistant,
+                        txt,
+                    )));
+                }
+            }
+            if let Some(fc) = part.get("functionCall") {
+                let name = fc.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+
+                let _ = tx.send(AgentEvent::Status(format!("Ejecutando {name}...")));
+                let exec = execute_tool(workspace, name, &args);
+                let tool_out = exec.record.output.clone();
+
+                let _ = tx.send(AgentEvent::ToolExecuted(exec.record));
+                if let Some(art) = exec.artifact {
+                    let _ = tx.send(AgentEvent::ArtifactCreated(art));
+                }
+                if let Some(steps) = exec.steps {
+                    let _ = tx.send(AgentEvent::StepUpdate(steps));
+                }
+
+                fn_responses.push(json!({
+                    "functionResponse": {
+                        "name": name,
+                        "response": { "result": tool_out }
+                    }
+                }));
+            }
+        }
+
+        contents.push(json!({ "role": "model", "parts": parts }));
+        if fn_responses.is_empty() {
+            return Ok(());
+        }
+        contents.push(json!({ "role": "user", "parts": fn_responses }));
+    }
+
+    Err("Se alcanzó el límite máximo de iteraciones de herramientas.".to_string())
+}

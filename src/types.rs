@@ -1,0 +1,228 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProviderKind {
+    OpenAiCompatible,
+    Anthropic,
+    Gemini,
+    Ollama,
+}
+
+impl ProviderKind {
+    pub fn label(&self) -> &'static str {
+        match self {
+            ProviderKind::OpenAiCompatible => "OpenAI Compatible",
+            ProviderKind::Anthropic => "Anthropic (Claude)",
+            ProviderKind::Gemini => "Google Gemini",
+            ProviderKind::Ollama => "Ollama (Local)",
+        }
+    }
+
+    pub fn default_base_url(&self) -> &'static str {
+        match self {
+            ProviderKind::OpenAiCompatible => "https://api.openai.com/v1",
+            ProviderKind::Anthropic => "https://api.anthropic.com/v1",
+            ProviderKind::Gemini => "https://generativelanguage.googleapis.com/v1beta",
+            ProviderKind::Ollama => "http://localhost:11434/v1",
+        }
+    }
+
+    pub fn default_model(&self) -> &'static str {
+        match self {
+            ProviderKind::OpenAiCompatible => "gpt-4o",
+            ProviderKind::Anthropic => "claude-3-7-sonnet-latest",
+            ProviderKind::Gemini => "gemini-2.5-pro",
+            ProviderKind::Ollama => "qwen2.5-coder:latest",
+        }
+    }
+
+    pub fn all() -> &'static [ProviderKind] {
+        &[
+            ProviderKind::OpenAiCompatible,
+            ProviderKind::Anthropic,
+            ProviderKind::Gemini,
+            ProviderKind::Ollama,
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderConfig {
+    pub kind: ProviderKind,
+    pub base_url: String,
+    pub model: String,
+    pub api_key: String,
+    pub temperature: f32,
+    pub max_tool_rounds: usize,
+}
+
+impl Default for ProviderConfig {
+    fn default() -> Self {
+        Self {
+            kind: ProviderKind::OpenAiCompatible,
+            base_url: ProviderKind::OpenAiCompatible.default_base_url().to_string(),
+            model: ProviderKind::OpenAiCompatible.default_model().to_string(),
+            api_key: String::new(),
+            temperature: 0.2,
+            max_tool_rounds: 8,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Role {
+    User,
+    Assistant,
+    Tool,
+    System,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolRecord {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+    pub output: String,
+    pub ok: bool,
+    pub timestamp: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub id: String,
+    pub role: Role,
+    pub content: String,
+    pub tool_name: Option<String>,
+    pub timestamp: DateTime<Utc>,
+}
+
+impl ChatMessage {
+    pub fn new(role: Role, content: impl Into<String>) -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+            role,
+            content: content.into(),
+            tool_name: None,
+            timestamp: Utc::now(),
+        }
+    }
+
+    pub fn tool(name: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+            role: Role::Tool,
+            content: content.into(),
+            tool_name: Some(name.into()),
+            timestamp: Utc::now(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StepStatus {
+    Pending,
+    InProgress,
+    Done,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StepItem {
+    pub title: String,
+    pub status: StepStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Artifact {
+    pub id: String,
+    pub title: String,
+    pub path: Option<String>,
+    pub content: String,
+    pub diff: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillInfo {
+    pub name: String,
+    pub description: String,
+    pub path: String,
+    pub body: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Session {
+    pub id: String,
+    pub title: String,
+    pub workspace: String,
+    pub messages: Vec<ChatMessage>,
+    pub tool_log: Vec<ToolRecord>,
+    pub steps: Vec<StepItem>,
+    pub artifacts: Vec<Artifact>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl Session {
+    pub fn new(workspace: impl Into<String>) -> Self {
+        let now = Utc::now();
+        Self {
+            id: Uuid::new_v4().to_string(),
+            title: "Nueva sesión".to_string(),
+            workspace: workspace.into(),
+            messages: vec![ChatMessage::new(
+                Role::Assistant,
+                "¡Bienvenido a **Orbit IDE** (réplica agéntica clean-room en Rust)! \n\n\
+                 Puedes:\n\
+                 • Chatear con un agente usando herramientas reales (leer/escribir archivos, buscar, ejecutar comandos).\n\
+                 • Activar cualquiera de tus skills `SKILL.md` desde la pestaña **Skills**.\n\
+                 • Explorar archivos, inspeccionar diffs y usar la terminal integrada.\n\
+                 • Configurar tu proveedor (OpenAI compatible, Anthropic, Gemini u Ollama local) en **Ajustes**.",
+            )],
+            tool_log: Vec::new(),
+            steps: Vec::new(),
+            artifacts: Vec::new(),
+            created_at: now,
+            updated_at: now,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppStateData {
+    pub provider: ProviderConfig,
+    pub workspace: String,
+    pub skill_roots: Vec<String>,
+    pub sessions: Vec<Session>,
+    pub active_session_id: String,
+}
+
+impl AppStateData {
+    pub fn default_with_workspace(workspace: String) -> Self {
+        let session = Session::new(&workspace);
+        let id = session.id.clone();
+        Self {
+            provider: ProviderConfig::default(),
+            workspace: workspace.clone(),
+            skill_roots: vec![
+                format!("{workspace}/app-cloning-tools"),
+                "/home/antigravity/app-cloning-tools".to_string(),
+            ],
+            sessions: vec![session],
+            active_session_id: id,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum AgentEvent {
+    Status(String),
+    StepUpdate(Vec<StepItem>),
+    ToolExecuted(ToolRecord),
+    ArtifactCreated(Artifact),
+    MessageAdded(ChatMessage),
+    Finished(Result<(), String>),
+}
