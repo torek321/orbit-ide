@@ -59,7 +59,7 @@ pub fn dispatch_tool_safely(
 
     // Check effective security decision
     let decision = match tool_name {
-        "read_file" | "list_dir" | "write_file" | "replace_file_content" => {
+        "read_file" | "list_dir" | "create_dir" | "write_file" | "replace_file_content" => {
             let p = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
             let abs = resolve_path(ctx.workspace, p);
             ctx.security.evaluate_file_access(ctx.workspace, &abs, tool_name)

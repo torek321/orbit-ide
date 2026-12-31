@@ -651,8 +651,13 @@ fn render_messages_panel(app: &mut OrbitApp, ctx: &egui::Context) {
                                                 );
                                             }
                                             ui.add_space(4.0);
+                                            let status_line = if let Some(st) = app.busy_started_at {
+                                                format!("{} · {:.1}s", app.status_text, st.elapsed().as_secs_f32())
+                                            } else {
+                                                app.status_text.clone()
+                                            };
                                             ui.label(
-                                                RichText::new(&app.status_text)
+                                                RichText::new(status_line)
                                                     .size(12.5)
                                                     .color(p.text_muted),
                                             );

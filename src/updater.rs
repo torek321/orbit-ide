@@ -1,5 +1,7 @@
+#[cfg(target_os = "windows")]
 use std::fs;
 use std::path::PathBuf;
+#[cfg(target_os = "windows")]
 use std::time::Duration;
 
 const VERSION_URL: &str = "https://github.com/torek321/orbit-ide/releases/download/latest/version.txt";

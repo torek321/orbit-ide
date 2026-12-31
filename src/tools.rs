@@ -107,6 +107,18 @@ pub fn execute_tool(ctx: &ToolContext<'_>, name: &str, args: &Value) -> ToolExec
                 Err(e) => (false, format!("Error listing {}: {e}", target.display())),
             }
         }
+        "create_dir" => {
+            let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            if rel.trim().is_empty() {
+                (false, "Missing 'path' argument".to_string())
+            } else {
+                let target = resolve_path(ctx.workspace, rel);
+                match fs::create_dir_all(&target) {
+                    Ok(()) => (true, format!("Carpeta creada: {}", target.display())),
+                    Err(e) => (false, format!("Error creando carpeta {}: {e}", target.display())),
+                }
+            }
+        }
         "read_file" => {
             let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
             let target = resolve_path(ctx.workspace, path);
@@ -464,6 +476,15 @@ fn base_tool_defs() -> Vec<(String, String, Value)> {
         (
             "list_dir".into(),
             "List files and directories inside a path.".into(),
+            json!({
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"]
+            }),
+        ),
+        (
+            "create_dir".into(),
+            "Create a directory (and missing parent directories) instantly inside the workspace.".into(),
             json!({
                 "type": "object",
                 "properties": { "path": { "type": "string" } },

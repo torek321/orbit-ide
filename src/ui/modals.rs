@@ -116,7 +116,8 @@ pub fn render_model_menu(app: &mut OrbitApp, ctx: &egui::Context) {
                         );
                     }
                     if click.clicked() {
-                        selected_choice = Some((opt.provider, opt.id.to_string(), Some(opt.default_thinking)));
+                        let next_lvl = if is_active { None } else { Some(opt.default_thinking) };
+                        selected_choice = Some((opt.provider, opt.id.to_string(), next_lvl));
                     }
                 }
 

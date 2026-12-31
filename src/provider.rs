@@ -635,7 +635,9 @@ fn gemini_stream_request(
         return Err(format!("Gemini API error ({status}): {err_body}"));
     }
 
+    let req_started = Instant::now();
     let mut started = false;
+    let mut reported_ttfb = false;
     let mut all_parts = Vec::new();
     let mut prompt_toks = 0u64;
     let mut cached_toks = 0u64;
@@ -653,6 +655,14 @@ fn gemini_stream_request(
         let Ok(val) = serde_json::from_str::<Value>(payload) else {
             continue;
         };
+
+        if !reported_ttfb {
+            reported_ttfb = true;
+            let _ = tx.send(AgentEvent::Status(format!(
+                "Recibiendo respuesta (API {}ms)...",
+                req_started.elapsed().as_millis()
+            )));
+        }
 
         if let Some(u) = val.get("usageMetadata") {
             prompt_toks = u.get("promptTokenCount").and_then(|v| v.as_u64()).unwrap_or(prompt_toks);

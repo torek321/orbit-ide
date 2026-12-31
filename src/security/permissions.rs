@@ -80,9 +80,15 @@ impl EffectiveSecurity {
     pub fn evaluate_file_access(&self, workspace: &str, target: &Path, tool: &str) -> Decision {
         let ws = Path::new(workspace);
         let outside = if target.is_absolute() {
-            let norm_ws = ws.canonicalize().unwrap_or_else(|_| ws.to_path_buf());
-            let norm_target = target.canonicalize().unwrap_or_else(|_| target.to_path_buf());
-            !norm_target.starts_with(&norm_ws)
+            let norm_ws = strip_windows_verbatim(
+                &ws.canonicalize().unwrap_or_else(|_| ws.to_path_buf()),
+            );
+            let norm_target = strip_windows_verbatim(
+                &target
+                    .canonicalize()
+                    .unwrap_or_else(|_| target.to_path_buf()),
+            );
+            !Path::new(&norm_target).starts_with(Path::new(&norm_ws))
         } else {
             let s = target.to_string_lossy();
             s.contains("..")
@@ -166,14 +172,25 @@ impl EffectiveSecurity {
         match self.tool_policy {
             PermissionMode::Turbo => Decision::Allow,
             PermissionMode::ProceedInSandbox => {
-                if matches!(tool, "read_file" | "list_dir" | "search_text" | "write_file" | "replace_file_content") {
+                if matches!(
+                    tool,
+                    "read_file"
+                        | "list_dir"
+                        | "search_text"
+                        | "write_file"
+                        | "replace_file_content"
+                        | "create_dir"
+                ) {
                     Decision::Allow
                 } else {
                     Decision::Ask(format!("Confirmar ejecución de {tool}"))
                 }
             }
             PermissionMode::Default => {
-                if matches!(tool, "write_file" | "replace_file_content" | "run_command" | "mcp_call") {
+                if matches!(
+                    tool,
+                    "write_file" | "replace_file_content" | "run_command" | "mcp_call"
+                ) {
                     Decision::Ask(format!("Operación sensible: {tool}"))
                 } else {
                     Decision::Allow
@@ -182,6 +199,13 @@ impl EffectiveSecurity {
             PermissionMode::AskReview => Decision::Ask(format!("Revisión requerida: {tool}")),
         }
     }
+}
+
+pub fn strip_windows_verbatim(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    s.strip_prefix(r"\\?\")
+        .unwrap_or(&s)
+        .to_string()
 }
 
 #[cfg(test)]
@@ -273,5 +297,17 @@ mod tests {
             eff_grant.evaluate_internet("https://other.org/mcp"),
             Decision::Deny(_)
         ));
+    }
+
+    #[test]
+    fn strips_windows_verbatim_prefix() {
+        assert_eq!(
+            strip_windows_verbatim(Path::new(r"\\?\C:\Users\demo\proj")),
+            r"C:\Users\demo\proj"
+        );
+        assert_eq!(
+            strip_windows_verbatim(Path::new("/home/demo/proj")),
+            "/home/demo/proj"
+        );
     }
 }

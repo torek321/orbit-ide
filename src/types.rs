@@ -355,7 +355,7 @@ pub fn catalog_models() -> &'static [ModelOption] {
             provider: ProviderKind::Gemini,
             is_new: true,
             is_orchestrator: false,
-            default_thinking: ThinkingLevel::High,
+            default_thinking: ThinkingLevel::Low,
             context_window: 1_048_576,
         },
         ModelOption {

@@ -75,6 +75,7 @@ pub struct OrbitApp {
     pub status_text: String,
     pub toast_message: Option<(String, Instant)>,
     pub is_busy: bool,
+    pub busy_started_at: Option<Instant>,
     pub event_rx: Option<Receiver<AgentEvent>>,
     pub pending_approval: Option<ApprovalRequest>,
     pub pending_question: Option<QuestionRequest>,
@@ -241,6 +242,7 @@ impl OrbitApp {
             status_text: "Listo".to_string(),
             toast_message: None,
             is_busy: false,
+            busy_started_at: None,
             event_rx: None,
             pending_approval: None,
             pending_question: None,
@@ -510,9 +512,9 @@ impl OrbitApp {
         let skills_prompt = build_active_skills_prompt(&self.skills);
         let rules_prompt = build_active_rules_prompt(&self.rules);
         let system_prompt = format!(
-            "You are Orbit, a concise native Rust agentic coding assistant. \
-             Workspace: {}. Use tools to inspect and edit files instead of guessing. \
-             Reply in the user's language.{rules_prompt}{skills_prompt}",
+            "You are Orbit, a fast native Rust agentic coding assistant. \
+             Workspace: {}. Prefer native tools (create_dir, list_dir, read_file, write_file, replace_file_content, search_text) \
+             instead of run_command for file and folder operations. Reply concisely in the user's language.{rules_prompt}{skills_prompt}",
             self.state.workspace
         );
 
@@ -526,6 +528,7 @@ impl OrbitApp {
         let (tx, rx) = mpsc::channel();
         self.event_rx = Some(rx);
         self.is_busy = true;
+        self.busy_started_at = Some(Instant::now());
         self.scroll_to_bottom = true;
         self.status_text = "Pensando...".to_string();
 
@@ -686,7 +689,11 @@ impl OrbitApp {
                     self.pending_question = Some(req);
                 }
                 AgentEvent::ToolExecuted(rec) => {
+                    let refresh = rec.name == "create_dir" || rec.name == "write_file";
                     self.active_session_mut().tool_log.push(rec);
+                    if refresh {
+                        self.refresh_dir();
+                    }
                 }
                 AgentEvent::ArtifactCreated(art) => {
                     let s = self.active_session_mut();
@@ -720,18 +727,23 @@ impl OrbitApp {
                     finished = true;
                     self.pending_approval = None;
                     self.streaming_msg_idx = None;
+                    let total_secs = self
+                        .busy_started_at
+                        .take()
+                        .map(|t| t.elapsed().as_secs_f32())
+                        .unwrap_or(0.0);
                     match res {
                         Ok(()) => {
-                            self.status_text = "Listo".to_string();
+                            self.status_text = format!("Listo ({total_secs:.1}s)");
                             if self.state.notifications_enabled {
                                 self.toast_message = Some((
-                                    "Orbit terminó la tarea".to_string(),
+                                    format!("Orbit terminó en {total_secs:.1}s"),
                                     Instant::now() + Duration::from_secs(3),
                                 ));
                             }
                         }
                         Err(e) => {
-                            self.status_text = "Error".to_string();
+                            self.status_text = format!("Error ({total_secs:.1}s)");
                             self.active_session_mut()
                                 .messages
                                 .push(ChatMessage::new(Role::Assistant, format!("Error: {e}")));
