@@ -1,5 +1,6 @@
 pub mod aux_pane;
 pub mod background;
+pub mod bg_shader;
 pub mod chat;
 pub mod markdown;
 pub mod modals;

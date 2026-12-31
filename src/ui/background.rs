@@ -14,6 +14,7 @@ use image::imageops::FilterType;
 use image::{AnimationDecoder, DynamicImage};
 
 use crate::types::{BackgroundKind, CustomBackgroundConfig};
+use crate::ui::bg_shader::{BgShaderRenderer, ShaderDrawParams};
 use crate::ui::space_bg;
 
 const MAX_BG_DIM: u32 = 1280;
@@ -64,6 +65,7 @@ pub struct BackgroundEngine {
     video: Option<ActiveVideo>,
     active_preset: Option<(BackgroundKind, TextureHandle, f32)>,
     last_kind: BackgroundKind,
+    shader: BgShaderRenderer,
     pub interactive: space_bg::InteractiveState,
     pub avg_luminance: Option<f32>,
     pub load_error: Option<String>,
@@ -88,6 +90,7 @@ impl BackgroundEngine {
             video: None,
             active_preset: None,
             last_kind: BackgroundKind::None,
+            shader: BgShaderRenderer::new(),
             interactive: space_bg::InteractiveState::new(),
             avg_luminance: None,
             load_error: None,
@@ -279,6 +282,9 @@ impl BackgroundEngine {
 
         let mouse_norm = self.interactive.mouse_norm;
 
+        let mut shader_used = false;
+        let dim_clamped = cfg.dim_opacity.clamp(0.0, 0.88);
+
         match cfg.kind {
             BackgroundKind::None => {}
             BackgroundKind::CustomImage => {
@@ -348,33 +354,58 @@ impl BackgroundEngine {
             }
             preset_kind => {
                 let canon = preset_kind.canonical();
+                // Still measure real preset luminance once for adaptive text contrast.
                 self.ensure_preset_loaded(ctx, canon);
-                if let Some((k, tex, _)) = &self.active_preset {
-                    if *k == canon {
-                        let uv = compute_cover_uv_animated(
-                            rect.size(),
-                            tex.size_vec2(),
-                            t,
-                            mouse_norm,
-                            cfg.animation_enabled,
-                        );
-                        painter.image(tex.id(), rect, uv, Color32::WHITE);
+                let (clicks, click_count) = self.interactive.recent_click_uniforms(rect);
+                shader_used = self.shader.enqueue(
+                    &painter,
+                    ShaderDrawParams {
+                        kind: canon,
+                        rect,
+                        time: t,
+                        mouse_norm,
+                        dim_opacity: dim_clamped,
+                        clicks,
+                        click_count,
+                    },
+                );
+                if !shader_used {
+                    if let Some((k, tex, _)) = &self.active_preset {
+                        if *k == canon {
+                            let uv = compute_cover_uv_animated(
+                                rect.size(),
+                                tex.size_vec2(),
+                                t,
+                                mouse_norm,
+                                cfg.animation_enabled,
+                            );
+                            painter.image(tex.id(), rect, uv, Color32::WHITE);
+                        }
                     }
                 }
             }
         }
 
-        // Apply protective dim veil over base image so text stays high-contrast,
-        // while subtle live ambient animations & interactive click bursts glow behind glass cards.
-        let alpha = (cfg.dim_opacity.clamp(0.0, 0.88) * 255.0).round() as u8;
-        if alpha > 0 {
-            painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(6, 9, 15, alpha));
+        // Apply protective dim veil over non-shader images (shaders blend the exact veil in GLSL).
+        if !shader_used {
+            let alpha = (dim_clamped * 255.0).round() as u8;
+            if alpha > 0 {
+                painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(6, 9, 15, alpha));
+            }
         }
 
         if cfg.animation_enabled {
-            space_bg::paint_ambient_layer(&painter, cfg.kind.canonical(), rect, t, mouse_norm);
+            if !shader_used {
+                space_bg::paint_ambient_layer(&painter, cfg.kind.canonical(), rect, t, mouse_norm);
+            }
             self.interactive.paint_effects(&painter);
-            let interval_ms = if self.interactive.has_active_effects() { 16 } else { 33 };
+            let interval_ms = if self.interactive.has_active_effects() {
+                16
+            } else if shader_used {
+                24
+            } else {
+                33
+            };
             ctx.request_repaint_after(Duration::from_millis(interval_ms));
         }
     }
@@ -405,23 +436,23 @@ impl BackgroundEngine {
         match cfg.kind.canonical() {
             BackgroundKind::None => "Sin fondo personalizado".to_string(),
             BackgroundKind::AnimatedBlackHole => {
-                "Horizonte de sucesos blanco/azul · clic: lente gravitacional y plasma"
+                "Shader GLSL en vivo: plasma y disco giratorio · clic: lente gravitacional"
                     .to_string()
             }
             BackgroundKind::AnimatedBlueEarth => {
-                "Foto real: Blue Marble 2012 (NASA GSFC) · clic: pulso orbital"
+                "Tierra 3D giratoria con nubes reales NASA SVS #3615 · clic: onda orbital"
                     .to_string()
             }
             BackgroundKind::AnimatedMeteorShower => {
-                "Cielo al atardecer con estrella fugaz · clic: lanza un bólido"
+                "Shader GLSL: nubes en movimiento, estrellas y bólidos · clic: meteoro"
                     .to_string()
             }
             BackgroundKind::AnimatedMonoBlackHole => {
-                "Singularidad monocroma original · clic: onda B&N y partículas atraídas"
+                "Shader GLSL B&N: disco inclinado, destello vivo y astronauta · clic: lente"
                     .to_string()
             }
             BackgroundKind::AnimatedNebula => {
-                "Nebulosa violeta con planeta anillado · clic: floración estelar"
+                "Shader GLSL: gases en flujo continuo y planeta anillado · clic: onda"
                     .to_string()
             }
             BackgroundKind::AnimatedGradient => "Fondo animado: Gradiente vivo".to_string(),

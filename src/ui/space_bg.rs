@@ -121,6 +121,24 @@ impl InteractiveState {
         self.meteors.clear();
     }
 
+    /// Packs up to 4 most recent click waves as `[uv_x, uv_y, age_secs, strength]` for GLSL shaders.
+    pub fn recent_click_uniforms(&self, rect: Rect) -> ([[f32; 4]; 4], i32) {
+        let mut out = [[0.0f32; 4]; 4];
+        let w = rect.width().max(1.0);
+        let h = rect.height().max(1.0);
+        let mut count = 0usize;
+        for wave in self.waves.iter().rev() {
+            if count >= 4 {
+                break;
+            }
+            let u = ((wave.center.x - rect.left()) / w).clamp(0.0, 1.0);
+            let v = ((wave.center.y - rect.top()) / h).clamp(0.0, 1.0);
+            out[count] = [u, v, wave.age, 1.0];
+            count += 1;
+        }
+        (out, count as i32)
+    }
+
     fn next_rand(&mut self) -> f32 {
         self.seed_seq = self.seed_seq.wrapping_add(1);
         star_hash(self.seed_seq.wrapping_mul(2654435761))
