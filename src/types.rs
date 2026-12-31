@@ -841,11 +841,177 @@ pub struct AppStateData {
     pub plugin_enabled: HashMap<String, bool>,
     #[serde(default = "default_true")]
     pub notifications_enabled: bool,
+    #[serde(default)]
+    pub interface_layout: InterfaceLayout,
+    #[serde(default)]
+    pub shortcuts: ShortcutConfig,
+    #[serde(default)]
+    pub background: CustomBackgroundConfig,
+    #[serde(default)]
+    pub mcp_enabled: HashMap<String, bool>,
+    #[serde(default = "default_true")]
+    pub show_telemetry_bar: bool,
+    #[serde(default)]
+    pub prevent_sleep: bool,
+    #[serde(default)]
+    pub keep_in_background: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
     // Legacy fields preserved for backward compatibility when loading older state.json
     #[serde(default)]
     pub permissions: Option<PermissionMode>,
     #[serde(default)]
     pub default_permissions: Option<PermissionMode>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum InterfaceLayout {
+    Knowledge,
+    #[default]
+    Engineering,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SendShortcut {
+    #[default]
+    Enter,
+    CtrlEnter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum QueueMode {
+    #[default]
+    Queue,
+    Immediate,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShortcutConfig {
+    #[serde(default)]
+    pub send_message: SendShortcut,
+    #[serde(default)]
+    pub queue_mode: QueueMode,
+    #[serde(default = "default_key_n")]
+    pub new_chat_key: String,
+    #[serde(default = "default_key_b")]
+    pub toggle_panel_key: String,
+    #[serde(default = "default_key_comma")]
+    pub open_settings_key: String,
+    #[serde(default = "default_key_p")]
+    pub open_plugins_key: String,
+}
+
+fn default_key_n() -> String {
+    "N".to_string()
+}
+fn default_key_b() -> String {
+    "B".to_string()
+}
+fn default_key_comma() -> String {
+    ",".to_string()
+}
+fn default_key_p() -> String {
+    "P".to_string()
+}
+
+impl Default for ShortcutConfig {
+    fn default() -> Self {
+        Self {
+            send_message: SendShortcut::Enter,
+            queue_mode: QueueMode::Queue,
+            new_chat_key: default_key_n(),
+            toggle_panel_key: default_key_b(),
+            open_settings_key: default_key_comma(),
+            open_plugins_key: default_key_p(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum BackgroundKind {
+    #[default]
+    None,
+    CustomImage,
+    AnimatedAurora,
+    AnimatedStarfield,
+    AnimatedGradient,
+}
+
+impl BackgroundKind {
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::None,
+            Self::AnimatedAurora,
+            Self::AnimatedStarfield,
+            Self::AnimatedGradient,
+            Self::CustomImage,
+        ]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "Ninguno",
+            Self::AnimatedAurora => "Aurora",
+            Self::AnimatedStarfield => "Órbita estelar",
+            Self::AnimatedGradient => "Gradiente vivo",
+            Self::CustomImage => "Imagen / GIF",
+        }
+    }
+
+    pub fn is_animated_procedural(self) -> bool {
+        matches!(
+            self,
+            Self::AnimatedAurora | Self::AnimatedStarfield | Self::AnimatedGradient
+        )
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomBackgroundConfig {
+    #[serde(default)]
+    pub kind: BackgroundKind,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default = "default_dim_opacity")]
+    pub dim_opacity: f32,
+    #[serde(default = "default_sidebar_opacity")]
+    pub sidebar_opacity: f32,
+    #[serde(default = "default_card_opacity")]
+    pub card_opacity: f32,
+    #[serde(default = "default_true")]
+    pub auto_text_color: bool,
+    #[serde(default = "default_anim_speed")]
+    pub animation_speed: f32,
+    #[serde(default = "default_true")]
+    pub animation_enabled: bool,
+}
+
+fn default_dim_opacity() -> f32 {
+    0.35
+}
+fn default_sidebar_opacity() -> f32 {
+    0.62
+}
+fn default_card_opacity() -> f32 {
+    0.80
+}
+fn default_anim_speed() -> f32 {
+    1.0
+}
+
+impl Default for CustomBackgroundConfig {
+    fn default() -> Self {
+        Self {
+            kind: BackgroundKind::None,
+            path: String::new(),
+            dim_opacity: default_dim_opacity(),
+            sidebar_opacity: default_sidebar_opacity(),
+            card_opacity: default_card_opacity(),
+            auto_text_color: true,
+            animation_speed: default_anim_speed(),
+            animation_enabled: true,
+        }
+    }
 }
 
 fn default_chat_width() -> f32 {
@@ -883,6 +1049,14 @@ impl AppStateData {
             scheduled_tasks: Vec::new(),
             plugin_enabled: HashMap::new(),
             notifications_enabled: true,
+            interface_layout: InterfaceLayout::Engineering,
+            shortcuts: ShortcutConfig::default(),
+            background: CustomBackgroundConfig::default(),
+            mcp_enabled: HashMap::new(),
+            show_telemetry_bar: true,
+            prevent_sleep: false,
+            keep_in_background: false,
+            auto_check_updates: true,
             permissions: None,
             default_permissions: None,
         }

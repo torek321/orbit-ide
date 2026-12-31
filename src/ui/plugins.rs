@@ -1,9 +1,12 @@
 use eframe::egui::{self, FontId, RichText, Rounding, Stroke};
 
 use crate::customizations::hooks::count_hook_handlers;
-use crate::customizations::mcp::{mcp_config_path, save_mcp_config_raw};
+use crate::customizations::mcp::{
+    add_mcp_server, mcp_config_path, remove_mcp_server, save_mcp_config_raw, McpServerConfig,
+};
 use crate::customizations::migrate::migrate_legacy_workflows;
 use crate::customizations::skills::create_skill_file;
+use crate::ui::settings::toggle_switch;
 use crate::ui::OrbitApp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,76 +237,312 @@ fn render_custom_agents(app: &OrbitApp, ui: &mut egui::Ui) {
 
 fn render_mcp_servers(app: &mut OrbitApp, ui: &mut egui::Ui) {
     let p = app.palette();
-    ui.label(
-        RichText::new(format!("Archivo: {}", mcp_config_path().display()))
-            .size(11.5)
-            .color(p.text_muted),
-    );
-    ui.add_space(4.0);
-    ui.add(
-        egui::TextEdit::multiline(&mut app.mcp_config_raw)
-            .font(FontId::monospace(12.0))
-            .desired_rows(8)
-            .desired_width(f32::INFINITY),
-    );
+    let mut server_names: Vec<String> = app.mcp_config.mcp_servers.keys().cloned().collect();
+    server_names.sort();
+
+    let active_count = server_names
+        .iter()
+        .filter(|n| *app.state.mcp_enabled.get(*n).unwrap_or(&true))
+        .count();
+    let connected_count = app
+        .mcp_statuses
+        .iter()
+        .filter(|s| s.connected && *app.state.mcp_enabled.get(&s.name).unwrap_or(&true))
+        .count();
+
     ui.horizontal(|ui| {
-        if ui.button("Guardar mcp_config.json").clicked() {
-            match save_mcp_config_raw(&app.mcp_config_raw) {
-                Ok(cfg) => {
-                    app.mcp_config = cfg;
-                    app.status_text = "mcp_config.json guardado".to_string();
+        ui.label(
+            RichText::new(format!(
+                "{} servidores · {} activos · {} conectados",
+                server_names.len(),
+                active_count,
+                connected_count
+            ))
+            .size(12.0)
+            .color(p.text_muted),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .selectable_label(app.show_mcp_json_editor, "Config JSON")
+                .on_hover_text("Mostrar/ocultar el editor avanzado de mcp_config.json")
+                .clicked()
+            {
+                app.show_mcp_json_editor = !app.show_mcp_json_editor;
+            }
+            if ui
+                .selectable_label(app.show_mcp_add_form, "+ Agregar")
+                .clicked()
+            {
+                app.show_mcp_add_form = !app.show_mcp_add_form;
+            }
+            let discovering = app.mcp_discover_rx.is_some();
+            let lbl = if discovering {
+                "Reconectando..."
+            } else {
+                "Reconectar todos"
+            };
+            if ui
+                .add_enabled(!discovering && active_count > 0, egui::Button::new(lbl))
+                .clicked()
+            {
+                app.trigger_mcp_discovery();
+            }
+        });
+    });
+
+    ui.add_space(10.0);
+
+    // Optional collapsed form: add new MCP server
+    if app.show_mcp_add_form {
+        egui::Frame::none()
+            .fill(p.bg_surface)
+            .stroke(Stroke::new(1.0_f32, p.border_active))
+            .rounding(Rounding::same(10.0))
+            .inner_margin(12.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Agregar servidor MCP").strong().color(p.text_primary));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Nombre:");
+                    ui.add(egui::TextEdit::singleline(&mut app.new_mcp_name).desired_width(150.0));
+                    ui.label("URL (HTTP opcional):");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.new_mcp_url)
+                            .hint_text("https://...")
+                            .desired_width(220.0),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Comando (stdio):");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.new_mcp_cmd)
+                            .hint_text("npx / uvx / binario")
+                            .desired_width(150.0),
+                    );
+                    ui.label("Args:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.new_mcp_args)
+                            .hint_text("-y @modelcontextprotocol/server-...")
+                            .desired_width(220.0),
+                    );
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Guardar servidor").clicked() {
+                        let url_opt = {
+                            let u = app.new_mcp_url.trim();
+                            if u.is_empty() { None } else { Some(u.to_string()) }
+                        };
+                        let cmd_opt = {
+                            let c = app.new_mcp_cmd.trim();
+                            if c.is_empty() { None } else { Some(c.to_string()) }
+                        };
+                        let args: Vec<String> = app
+                            .new_mcp_args
+                            .split_whitespace()
+                            .map(|s| s.to_string())
+                            .collect();
+                        let srv = McpServerConfig {
+                            command: cmd_opt,
+                            args,
+                            url: url_opt,
+                            ..Default::default()
+                        };
+                        let name = app.new_mcp_name.trim().to_string();
+                        match add_mcp_server(&mut app.mcp_config, name.clone(), srv) {
+                            Ok(raw) => {
+                                app.mcp_config_raw = raw;
+                                app.state.mcp_enabled.insert(name.clone(), true);
+                                app.new_mcp_name.clear();
+                                app.new_mcp_cmd.clear();
+                                app.new_mcp_args.clear();
+                                app.new_mcp_url.clear();
+                                app.show_mcp_add_form = false;
+                                app.status_text = format!("MCP '{name}' agregado");
+                                app.persist();
+                            }
+                            Err(e) => app.status_text = e,
+                        }
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        app.show_mcp_add_form = false;
+                    }
+                });
+            });
+        ui.add_space(10.0);
+    }
+
+    // Clean MCP server list (ONLY name, status, enable/disable toggle, reset, remove)
+    if server_names.is_empty() {
+        egui::Frame::none()
+            .fill(p.bg_surface)
+            .stroke(Stroke::new(1.0_f32, p.border))
+            .rounding(Rounding::same(10.0))
+            .inner_margin(16.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new("No hay servidores MCP configurados todavía.")
+                        .size(13.0)
+                        .color(p.text_muted),
+                );
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new("Pulsa \"+ Agregar\" para añadir uno o abre \"Config JSON\".")
+                        .size(11.5)
+                        .color(p.text_muted),
+                );
+            });
+    } else {
+        let mut to_reset: Option<String> = None;
+        let mut to_remove: Option<String> = None;
+        let mut toggle_changed = false;
+        let discovering = app.mcp_discover_rx.is_some();
+
+        for name in &server_names {
+            let mut enabled = *app.state.mcp_enabled.get(name).unwrap_or(&true);
+            let (connected_opt, tools_len, err_opt) = app
+                .mcp_statuses
+                .iter()
+                .find(|s| &s.name == name)
+                .map(|s| (Some(s.connected), s.tools.len(), s.error.clone()))
+                .unwrap_or((None, 0, None));
+            let transport = app
+                .mcp_config
+                .mcp_servers
+                .get(name)
+                .map(|c| c.transport_label())
+                .unwrap_or("stdio");
+
+            let (dot_col, state_label) = if !enabled {
+                (p.text_muted, "Desactivado".to_string())
+            } else if let Some(connected) = connected_opt {
+                if connected {
+                    (p.green, format!("Activo · {tools_len} tools"))
+                } else {
+                    (p.red, "Error".to_string())
+                }
+            } else {
+                (p.amber, "Sin conectar".to_string())
+            };
+
+            egui::Frame::none()
+                .fill(p.bg_surface)
+                .stroke(Stroke::new(1.0_f32, p.border))
+                .rounding(Rounding::same(10.0))
+                .inner_margin(egui::Margin::symmetric(14.0, 10.0))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        // Status dot
+                        let (dot_rect, _) =
+                            ui.allocate_exact_size(egui::Vec2::splat(10.0), egui::Sense::hover());
+                        ui.painter().circle_filled(dot_rect.center(), 4.5, dot_col);
+
+                        ui.label(
+                            RichText::new(name)
+                                .strong()
+                                .size(13.5)
+                                .color(if enabled { p.text_primary } else { p.text_muted }),
+                        );
+                        ui.label(
+                            RichText::new(format!("[{transport}]"))
+                                .size(10.8)
+                                .color(p.accent),
+                        );
+                        ui.label(RichText::new(state_label).size(11.5).color(dot_col));
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .small_button("Quitar")
+                                .on_hover_text("Eliminar este servidor MCP")
+                                .clicked()
+                            {
+                                to_remove = Some(name.clone());
+                            }
+                            if ui
+                                .add_enabled(
+                                    enabled && !discovering,
+                                    egui::Button::new("Resetear").small(),
+                                )
+                                .on_hover_text("Reiniciar estado y reconectar este servidor MCP")
+                                .clicked()
+                            {
+                                to_reset = Some(name.clone());
+                            }
+                            if toggle_switch(ui, &mut enabled, &p).changed() {
+                                app.state.mcp_enabled.insert(name.clone(), enabled);
+                                if !enabled {
+                                    app.mcp_statuses.retain(|s| &s.name != name);
+                                }
+                                toggle_changed = true;
+                            }
+                        });
+                    });
+
+                    if enabled {
+                        if let Some(err) = err_opt.as_deref() {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(err).size(11.0).color(p.red));
+                        }
+                    }
+                });
+            ui.add_space(6.0);
+        }
+
+        if toggle_changed {
+            app.persist();
+        }
+        if let Some(name) = to_reset {
+            app.reset_single_mcp(name);
+        }
+        if let Some(name) = to_remove {
+            match remove_mcp_server(&mut app.mcp_config, &name) {
+                Ok(raw) => {
+                    app.mcp_config_raw = raw;
+                    app.mcp_statuses.retain(|s| s.name != name);
+                    app.state.mcp_enabled.remove(&name);
+                    app.status_text = format!("MCP '{name}' eliminado");
+                    app.persist();
                 }
                 Err(e) => app.status_text = e,
             }
         }
-        let discovering = app.mcp_discover_rx.is_some();
-        let lbl = if discovering {
-            "Descubriendo..."
-        } else {
-            "Conectar y descubrir tools"
-        };
-        if ui
-            .add_enabled(!discovering, egui::Button::new(lbl))
-            .clicked()
-        {
-            app.trigger_mcp_discovery();
-        }
-    });
-    ui.add_space(8.0);
-    for st in &app.mcp_statuses {
+    }
+
+    // Optional advanced JSON editor (collapsed by default)
+    if app.show_mcp_json_editor {
+        ui.add_space(12.0);
         egui::Frame::none()
             .fill(p.bg_surface)
-            .stroke(Stroke::new(
-                1.0_f32,
-                if st.connected { p.green_border } else { p.red },
-            ))
-            .rounding(Rounding::same(8.0))
-            .inner_margin(8.0)
+            .stroke(Stroke::new(1.0_f32, p.border))
+            .rounding(Rounding::same(10.0))
+            .inner_margin(12.0)
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&st.name).strong());
-                    ui.label(RichText::new(format!("[{}]", st.transport)).size(11.0).color(p.accent));
-                    ui.label(
-                        RichText::new(if st.connected {
-                            format!("Conectado ({} tools)", st.tools.len())
-                        } else {
-                            "Error".to_string()
-                        })
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(format!("Avanzado — {}", mcp_config_path().display()))
                         .size(11.5)
-                        .color(if st.connected { p.green } else { p.red }),
-                    );
-                });
-                if let Some(err) = &st.error {
-                    ui.label(RichText::new(err).size(11.0).color(p.red));
-                }
-                for t in &st.tools {
-                    ui.label(
-                        RichText::new(format!("  • {} — {}", t.name, t.description))
-                            .size(11.0)
-                            .color(p.text_muted),
-                    );
+                        .color(p.text_muted),
+                );
+                ui.add_space(4.0);
+                ui.add(
+                    egui::TextEdit::multiline(&mut app.mcp_config_raw)
+                        .font(FontId::monospace(12.0))
+                        .desired_rows(8)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(4.0);
+                if ui.button("Guardar mcp_config.json").clicked() {
+                    match save_mcp_config_raw(&app.mcp_config_raw) {
+                        Ok(cfg) => {
+                            app.mcp_config = cfg;
+                            app.status_text = "mcp_config.json guardado".to_string();
+                        }
+                        Err(e) => app.status_text = e,
+                    }
                 }
             });
-        ui.add_space(6.0);
     }
 }

@@ -10,7 +10,7 @@ use crate::icons::{
 use crate::mentions::{apply_mention, build_mention_suggestions, extract_active_mention};
 use crate::slash_commands::filter_slash_commands;
 use crate::types::{
-    ApprovalDecision, Attachment, PermissionMode, ProviderKind, Role, StepStatus,
+    ApprovalDecision, Attachment, PermissionMode, ProviderKind, Role, SendShortcut, StepStatus,
 };
 use crate::ui::markdown::render_markdown;
 use crate::ui::OrbitApp;
@@ -321,14 +321,44 @@ fn render_composer_panel(app: &mut OrbitApp, ctx: &egui::Context) {
                         .inner_margin(egui::Margin::symmetric(12.0, 8.0))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
+                                let input_id = egui::Id::new("orbit_composer_input");
+                                let has_focus_before = ui.ctx().memory(|m| m.has_focus(input_id));
+                                let send_mode = app.state.shortcuts.send_message;
+                                let mut shortcut_send = false;
+                                if has_focus_before && !app.is_busy {
+                                    match send_mode {
+                                        SendShortcut::Enter => {
+                                            if ui.input_mut(|i| {
+                                                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                                            }) {
+                                                shortcut_send = true;
+                                            }
+                                        }
+                                        SendShortcut::CtrlEnter => {
+                                            if ui.input_mut(|i| {
+                                                i.consume_key(egui::Modifiers::CTRL, egui::Key::Enter)
+                                            }) {
+                                                shortcut_send = true;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                let hint = match send_mode {
+                                    SendShortcut::Enter => {
+                                        "Escribe tu mensaje (Intro envía · Shift+Intro salto de línea · / comandos · @ menciones)..."
+                                    }
+                                    SendShortcut::CtrlEnter => {
+                                        "Escribe tu mensaje (Ctrl+Intro envía · / comandos · @ menciones)..."
+                                    }
+                                };
                                 let text_edit = egui::TextEdit::multiline(&mut app.prompt_input)
-                                    .hint_text("Escribe tu mensaje (/ comandos, @ menciones, arrastra archivos o pega imagen)...")
+                                    .id(input_id)
+                                    .hint_text(hint)
                                     .frame(false)
                                     .desired_rows(2)
                                     .desired_width((ui.available_width() - 140.0).max(160.0));
-                                let resp = ui.add(text_edit);
-                                let ctrl_enter = resp.has_focus()
-                                    && ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter));
+                                ui.add(text_edit);
 
                                 if ui
                                     .small_button("Img")
@@ -344,7 +374,7 @@ fn render_composer_panel(app: &mut OrbitApp, ctx: &egui::Context) {
                                         .rounding(Rounding::same(8.0))
                                         .min_size(Vec2::new(72.0, 38.0)),
                                 );
-                                if send_btn.clicked() || ctrl_enter {
+                                if send_btn.clicked() || shortcut_send {
                                     app.send_prompt();
                                 }
                             });
@@ -361,43 +391,45 @@ fn render_composer_panel(app: &mut OrbitApp, ctx: &egui::Context) {
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             render_bottom_permissions_pill(app, ui);
-                            ui.label(RichText::new("·").color(p.text_muted));
+                            if app.state.show_telemetry_bar {
+                                ui.label(RichText::new("·").color(p.text_muted));
 
-                            let metrics = app.active_session().metrics.clone();
-                            ui.label(
-                                RichText::new(format!("{:.0}%", metrics.context_pct))
-                                    .size(11.5)
-                                    .strong()
-                                    .color(p.text_primary),
-                            );
-                            let ring_rect = paint_icon_box(ui, 14.0);
-                            draw_context_ring(
-                                ui.painter(),
-                                ring_rect,
-                                metrics.context_pct,
-                                p.border,
-                                p.green,
-                            );
+                                let metrics = app.active_session().metrics.clone();
+                                ui.label(
+                                    RichText::new(format!("{:.0}%", metrics.context_pct))
+                                        .size(11.5)
+                                        .strong()
+                                        .color(p.text_primary),
+                                );
+                                let ring_rect = paint_icon_box(ui, 14.0);
+                                draw_context_ring(
+                                    ui.painter(),
+                                    ring_rect,
+                                    metrics.context_pct,
+                                    p.border,
+                                    p.green,
+                                );
 
-                            ui.label(RichText::new("·").color(p.text_muted));
+                                ui.label(RichText::new("·").color(p.text_muted));
 
-                            ui.label(
-                                RichText::new(format!("{:.1}%", metrics.cache_hit_pct))
-                                    .size(11.5)
-                                    .strong()
-                                    .color(p.text_primary),
-                            );
-                            ui.label(RichText::new("Caché").size(11.5).color(p.text_muted));
+                                ui.label(
+                                    RichText::new(format!("{:.1}%", metrics.cache_hit_pct))
+                                        .size(11.5)
+                                        .strong()
+                                        .color(p.text_primary),
+                                );
+                                ui.label(RichText::new("Caché").size(11.5).color(p.text_muted));
 
-                            ui.label(RichText::new("·").color(p.text_muted));
+                                ui.label(RichText::new("·").color(p.text_muted));
 
-                            ui.label(RichText::new("tok/s").size(11.5).color(p.text_muted));
-                            ui.label(
-                                RichText::new(format!("{:.1}", metrics.tokens_per_sec))
-                                    .size(11.5)
-                                    .strong()
-                                    .color(p.text_primary),
-                            );
+                                ui.label(RichText::new("tok/s").size(11.5).color(p.text_muted));
+                                ui.label(
+                                    RichText::new(format!("{:.1}", metrics.tokens_per_sec))
+                                        .size(11.5)
+                                        .strong()
+                                        .color(p.text_primary),
+                                );
+                            }
                         });
                     });
                 });

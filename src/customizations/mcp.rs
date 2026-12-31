@@ -108,6 +108,30 @@ pub fn save_mcp_config_raw(raw: &str) -> Result<McpConfigFile, String> {
     Ok(parsed)
 }
 
+pub fn save_mcp_config(cfg: &McpConfigFile) -> Result<String, String> {
+    let raw = serde_json::to_string_pretty(cfg).map_err(|e| format!("JSON serialize: {e}"))?;
+    save_mcp_config_raw(&raw)?;
+    Ok(raw)
+}
+
+pub fn add_mcp_server(
+    cfg: &mut McpConfigFile,
+    name: String,
+    server: McpServerConfig,
+) -> Result<String, String> {
+    let trimmed = name.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("El nombre del servidor MCP no puede estar vacío.".to_string());
+    }
+    cfg.mcp_servers.insert(trimmed, server);
+    save_mcp_config(cfg)
+}
+
+pub fn remove_mcp_server(cfg: &mut McpConfigFile, name: &str) -> Result<String, String> {
+    cfg.mcp_servers.remove(name);
+    save_mcp_config(cfg)
+}
+
 pub fn parse_json_or_sse_response(body: &str) -> Result<Value, String> {
     let trimmed = body.trim();
     if trimmed.starts_with('{') || trimmed.starts_with('[') {

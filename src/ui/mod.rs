@@ -1,4 +1,5 @@
 pub mod aux_pane;
+pub mod background;
 pub mod chat;
 pub mod markdown;
 pub mod modals;
@@ -41,13 +42,14 @@ use crate::types::{
     Role, RuleInfo, ScheduleKind, ScheduledTaskState, Session, SkillInfo, ThemeMode,
 };
 use crate::ui::aux_pane::{render_aux_pane, AuxTab};
+use crate::ui::background::BackgroundEngine;
 use crate::ui::chat::render_chat_view;
 use crate::ui::modals::{
     render_model_menu, render_permissions_menu, render_question_modal, render_usage_window,
 };
 use crate::ui::plugins::{render_plugins_view, PluginsTab};
 use crate::ui::scheduler::render_scheduler_view;
-use crate::ui::settings::{render_projects_view, render_settings_view};
+use crate::ui::settings::{render_projects_view, render_settings_view, SettingsSection};
 use crate::ui::sidebar::{render_sidebar, MainView};
 use crate::ui::theme::{detect_system_light_theme, Palette};
 
@@ -130,9 +132,21 @@ pub struct OrbitApp {
     scheduler_tx: mpsc::Sender<(String, Result<String, String>)>,
     scheduler_rx: Receiver<(String, Result<String, String>)>,
     scheduler_pending: usize,
-    pub mcp_discover_rx: Option<Receiver<Vec<McpServerStatus>>>,
+    pub mcp_discover_rx: Option<Receiver<(bool, Vec<McpServerStatus>)>>,
 
-    // Theme
+    // Settings & MCP list UI state
+    pub settings_section: SettingsSection,
+    pub settings_search: String,
+    pub show_mcp_json_editor: bool,
+    pub show_mcp_add_form: bool,
+    pub new_mcp_name: String,
+    pub new_mcp_cmd: String,
+    pub new_mcp_args: String,
+    pub new_mcp_url: String,
+
+    // Theme & custom/animated background
+    pub background_engine: BackgroundEngine,
+    last_applied_luma_bucket: Option<i32>,
     pub system_prefers_light: bool,
     pub applied_theme: Option<ThemeMode>,
 }
@@ -226,6 +240,16 @@ impl OrbitApp {
             scheduler_rx,
             scheduler_pending: 0,
             mcp_discover_rx: None,
+            settings_section: SettingsSection::General,
+            settings_search: String::new(),
+            show_mcp_json_editor: false,
+            show_mcp_add_form: false,
+            new_mcp_name: String::new(),
+            new_mcp_cmd: String::new(),
+            new_mcp_args: String::new(),
+            new_mcp_url: String::new(),
+            background_engine: BackgroundEngine::new(),
+            last_applied_luma_bucket: None,
             system_prefers_light,
             applied_theme: None,
         };
@@ -234,14 +258,23 @@ impl OrbitApp {
     }
 
     pub fn palette(&self) -> Palette {
-        Palette::for_mode(self.state.theme, self.system_prefers_light)
+        let base = Palette::for_mode(self.state.theme, self.system_prefers_light);
+        let eff_luma = self
+            .background_engine
+            .effective_luminance(&self.state.background, base.is_light);
+        base.adapt_for_background(&self.state.background, eff_luma)
     }
 
     fn ensure_theme(&mut self, ctx: &egui::Context) {
-        if self.applied_theme == Some(self.state.theme) {
+        let eff_luma = self
+            .background_engine
+            .effective_luminance(&self.state.background, self.system_prefers_light);
+        let bucket = eff_luma.map(|l| (l * 100.0).round() as i32);
+        if self.applied_theme == Some(self.state.theme) && self.last_applied_luma_bucket == bucket {
             return;
         }
         self.applied_theme = Some(self.state.theme);
+        self.last_applied_luma_bucket = bucket;
         if self.state.theme == ThemeMode::System {
             self.system_prefers_light = detect_system_light_theme(ctx);
         }
@@ -441,6 +474,7 @@ impl OrbitApp {
         let mcp_tools = self
             .mcp_statuses
             .iter()
+            .filter(|s| *self.state.mcp_enabled.get(&s.name).unwrap_or(&true))
             .flat_map(|s| s.tools.clone())
             .collect::<Vec<_>>();
 
@@ -699,25 +733,57 @@ impl OrbitApp {
         if self.mcp_discover_rx.is_some() {
             return;
         }
-        let servers = self.mcp_config.mcp_servers.clone();
+        let servers: Vec<(String, _)> = self
+            .mcp_config
+            .mcp_servers
+            .iter()
+            .filter(|(name, _)| *self.state.mcp_enabled.get(*name).unwrap_or(&true))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         let (tx, rx) = mpsc::channel();
         self.mcp_discover_rx = Some(rx);
-        self.status_text = "Descubriendo servidores MCP...".to_string();
+        self.status_text = "Reconectando servidores MCP activos...".to_string();
         thread::spawn(move || {
             let mut statuses = Vec::new();
             for (name, cfg) in &servers {
                 statuses.push(discover_server(name, cfg));
             }
-            let _ = tx.send(statuses);
+            let _ = tx.send((true, statuses));
+        });
+    }
+
+    pub fn reset_single_mcp(&mut self, name: String) {
+        if self.mcp_discover_rx.is_some() {
+            return;
+        }
+        let Some(cfg) = self.mcp_config.mcp_servers.get(&name).cloned() else {
+            return;
+        };
+        self.mcp_statuses.retain(|s| s.name != name);
+        let (tx, rx) = mpsc::channel();
+        self.mcp_discover_rx = Some(rx);
+        self.status_text = format!("Reseteando MCP '{name}'...");
+        thread::spawn(move || {
+            let st = discover_server(&name, &cfg);
+            let _ = tx.send((false, vec![st]));
         });
     }
 
     fn poll_mcp_discovery(&mut self) {
-        if let Some(statuses) = self.mcp_discover_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        if let Some((replace_all, statuses)) =
+            self.mcp_discover_rx.as_ref().and_then(|rx| rx.try_recv().ok())
+        {
             self.mcp_discover_rx = None;
-            let connected = statuses.iter().filter(|s| s.connected).count();
-            let total_tools: usize = statuses.iter().map(|s| s.tools.len()).sum();
-            self.mcp_statuses = statuses;
+            if replace_all {
+                self.mcp_statuses = statuses;
+            } else {
+                for st in statuses {
+                    self.mcp_statuses.retain(|e| e.name != st.name);
+                    self.mcp_statuses.push(st);
+                }
+            }
+            let connected = self.mcp_statuses.iter().filter(|s| s.connected).count();
+            let total_tools: usize = self.mcp_statuses.iter().map(|s| s.tools.len()).sum();
             self.status_text = format!(
                 "MCP listo ({connected} conectados, {total_tools} herramientas)"
             );
@@ -729,11 +795,53 @@ impl OrbitApp {
             self.show_model_menu = false;
             self.show_permissions_menu = false;
         }
-        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::N)) {
-            self.new_conversation();
+        let sc = self.state.shortcuts.clone();
+        if let Some(k) = parse_key_name(&sc.new_chat_key) {
+            if ctx.input(|i| i.modifiers.ctrl && !i.modifiers.shift && i.key_pressed(k)) {
+                self.new_conversation();
+            }
         }
-        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::B)) {
-            self.show_aux_panel = !self.show_aux_panel;
+        if let Some(k) = parse_key_name(&sc.toggle_panel_key) {
+            if ctx.input(|i| i.modifiers.ctrl && !i.modifiers.shift && i.key_pressed(k)) {
+                self.show_aux_panel = !self.show_aux_panel;
+            }
+        }
+        if let Some(k) = parse_key_name(&sc.open_settings_key) {
+            if ctx.input(|i| i.modifiers.ctrl && !i.modifiers.shift && i.key_pressed(k)) {
+                self.active_view = MainView::Settings;
+            }
+        }
+        if let Some(k) = parse_key_name(&sc.open_plugins_key) {
+            if ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(k)) {
+                self.active_view = MainView::Plugins;
+            }
+        }
+    }
+
+    fn handle_background_drop(&mut self, ctx: &egui::Context) {
+        if !(self.active_view == MainView::Settings
+            && self.settings_section == SettingsSection::Appearance)
+        {
+            return;
+        }
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        for df in dropped {
+            if let Some(path) = df.path {
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif") {
+                    self.state.background.path = path.display().to_string();
+                    self.state.background.kind = crate::types::BackgroundKind::CustomImage;
+                    self.background_engine.force_reload();
+                    self.applied_theme = None;
+                    self.status_text = "Fondo personalizado aplicado".to_string();
+                    self.persist();
+                    break;
+                }
+            }
         }
     }
 
@@ -780,6 +888,10 @@ impl OrbitApp {
 
 impl eframe::App for OrbitApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.handle_background_drop(ctx);
+        let base_canvas = Palette::for_mode(self.state.theme, self.system_prefers_light).bg_canvas;
+        self.background_engine
+            .paint(ctx, &self.state.background, base_canvas);
         self.ensure_theme(ctx);
         self.handle_shortcuts(ctx);
         self.poll_agent_events();
@@ -830,7 +942,7 @@ impl eframe::App for OrbitApp {
             MainView::Settings => {
                 let p = self.palette();
                 egui::CentralPanel::default()
-                    .frame(egui::Frame::none().fill(p.bg_canvas).inner_margin(20.0))
+                    .frame(egui::Frame::none().fill(p.bg_canvas).inner_margin(16.0))
                     .show(ctx, |ui| render_settings_view(self, ui));
             }
         }
@@ -865,4 +977,54 @@ fn read_dir_entries(dir: &Path) -> Vec<(String, PathBuf, bool)> {
         _ => a.0.to_lowercase().cmp(&b.0.to_lowercase()),
     });
     out
+}
+
+pub fn parse_key_name(raw: &str) -> Option<egui::Key> {
+    let key = raw.trim().to_ascii_uppercase();
+    match key.as_str() {
+        "A" => Some(egui::Key::A),
+        "B" => Some(egui::Key::B),
+        "C" => Some(egui::Key::C),
+        "D" => Some(egui::Key::D),
+        "E" => Some(egui::Key::E),
+        "F" => Some(egui::Key::F),
+        "G" => Some(egui::Key::G),
+        "H" => Some(egui::Key::H),
+        "I" => Some(egui::Key::I),
+        "J" => Some(egui::Key::J),
+        "K" => Some(egui::Key::K),
+        "L" => Some(egui::Key::L),
+        "M" => Some(egui::Key::M),
+        "N" => Some(egui::Key::N),
+        "O" => Some(egui::Key::O),
+        "P" => Some(egui::Key::P),
+        "Q" => Some(egui::Key::Q),
+        "R" => Some(egui::Key::R),
+        "S" => Some(egui::Key::S),
+        "T" => Some(egui::Key::T),
+        "U" => Some(egui::Key::U),
+        "V" => Some(egui::Key::V),
+        "W" => Some(egui::Key::W),
+        "X" => Some(egui::Key::X),
+        "Y" => Some(egui::Key::Y),
+        "Z" => Some(egui::Key::Z),
+        "," | "COMMA" => Some(egui::Key::Comma),
+        "." | "PERIOD" => Some(egui::Key::Period),
+        "/" | "SLASH" => Some(egui::Key::Slash),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_configurable_shortcut_keys() {
+        assert_eq!(parse_key_name("n"), Some(egui::Key::N));
+        assert_eq!(parse_key_name("B"), Some(egui::Key::B));
+        assert_eq!(parse_key_name(","), Some(egui::Key::Comma));
+        assert_eq!(parse_key_name(" p "), Some(egui::Key::P));
+        assert_eq!(parse_key_name(""), None);
+    }
 }

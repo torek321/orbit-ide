@@ -1,6 +1,6 @@
 [package]
 name = "orbit-ide"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Orbit IDE — Clean-room native Rust (eframe/egui) agentic desktop workspace inspired by Google Antigravity"
 license = "MIT"
@@ -15,4 +15,4 @@ uuid = { version = "1", features = ["v4", "serde"] }
 similar = "2"
 base64 = "0.22"
 arboard = "3"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }

@@ -1,10 +1,11 @@
 use eframe::egui::{self, Color32};
 
-use crate::types::ThemeMode;
+use crate::types::{BackgroundKind, CustomBackgroundConfig, ThemeMode};
 
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub is_light: bool,
+    pub has_custom_bg: bool,
     pub bg_canvas: Color32,
     pub bg_sidebar: Color32,
     pub bg_surface: Color32,
@@ -39,6 +40,7 @@ impl Palette {
         match effective {
             ThemeMode::Light => Self {
                 is_light: true,
+                has_custom_bg: false,
                 bg_canvas: Color32::from_rgb(248, 249, 252),
                 bg_sidebar: Color32::from_rgb(240, 242, 247),
                 bg_surface: Color32::from_rgb(255, 255, 255),
@@ -58,6 +60,7 @@ impl Palette {
             },
             ThemeMode::Classic => Self {
                 is_light: false,
+                has_custom_bg: false,
                 bg_canvas: Color32::from_rgb(17, 20, 26),
                 bg_sidebar: Color32::from_rgb(14, 17, 22),
                 bg_surface: Color32::from_rgb(22, 26, 34),
@@ -77,6 +80,7 @@ impl Palette {
             },
             ThemeMode::Dark | ThemeMode::System => Self {
                 is_light: false,
+                has_custom_bg: false,
                 bg_canvas: Color32::from_rgb(13, 15, 20),
                 bg_sidebar: Color32::from_rgb(11, 13, 17),
                 bg_surface: Color32::from_rgb(19, 22, 28),
@@ -97,6 +101,68 @@ impl Palette {
         }
     }
 
+    pub fn adapt_for_background(
+        mut self,
+        bg: &CustomBackgroundConfig,
+        avg_luma: Option<f32>,
+    ) -> Self {
+        if bg.kind == BackgroundKind::None {
+            return self;
+        }
+        self.has_custom_bg = true;
+        self.bg_canvas = Color32::TRANSPARENT;
+
+        let sidebar_a = (bg.sidebar_opacity.clamp(0.18, 1.0) * 255.0).round() as u8;
+        let card_a = (bg.card_opacity.clamp(0.28, 1.0) * 255.0).round() as u8;
+
+        let bg_is_light = if bg.auto_text_color {
+            avg_luma.map(|l| l > 0.52).unwrap_or(self.is_light)
+        } else {
+            self.is_light
+        };
+
+        if bg.auto_text_color {
+            if bg_is_light {
+                self.is_light = true;
+                self.text_primary = Color32::from_rgb(18, 22, 30);
+                self.text_muted = Color32::from_rgb(56, 65, 82);
+                self.accent = Color32::from_rgb(14, 96, 158);
+                self.green = Color32::from_rgb(18, 116, 60);
+                self.green_border = Color32::from_rgb(38, 142, 84);
+                self.green_bg = Color32::from_rgba_unmultiplied(216, 246, 228, card_a.max(195));
+                self.bg_sidebar = Color32::from_rgba_unmultiplied(244, 246, 250, sidebar_a);
+                self.bg_surface = Color32::from_rgba_unmultiplied(252, 253, 255, card_a);
+                self.bg_elevated = Color32::from_rgba_unmultiplied(236, 240, 247, card_a);
+                self.bg_user_msg = Color32::from_rgba_unmultiplied(222, 234, 250, card_a.max(180));
+                self.border = Color32::from_rgba_unmultiplied(150, 162, 184, 150);
+            } else {
+                self.is_light = false;
+                self.text_primary = Color32::from_rgb(242, 246, 252);
+                self.text_muted = Color32::from_rgb(190, 200, 218);
+                self.accent = Color32::from_rgb(92, 214, 238);
+                self.green = Color32::from_rgb(80, 220, 140);
+                self.green_border = Color32::from_rgb(56, 168, 102);
+                self.green_bg = Color32::from_rgba_unmultiplied(16, 52, 34, card_a.max(170));
+                self.bg_sidebar = Color32::from_rgba_unmultiplied(10, 13, 19, sidebar_a);
+                self.bg_surface = Color32::from_rgba_unmultiplied(17, 21, 29, card_a);
+                self.bg_elevated = Color32::from_rgba_unmultiplied(26, 31, 43, card_a);
+                self.bg_user_msg = Color32::from_rgba_unmultiplied(28, 38, 56, card_a.max(175));
+                self.border = Color32::from_rgba_unmultiplied(120, 140, 175, 95);
+            }
+        } else {
+            let s = self.bg_sidebar;
+            let sf = self.bg_surface;
+            let el = self.bg_elevated;
+            let um = self.bg_user_msg;
+            self.bg_sidebar = Color32::from_rgba_unmultiplied(s.r(), s.g(), s.b(), sidebar_a);
+            self.bg_surface = Color32::from_rgba_unmultiplied(sf.r(), sf.g(), sf.b(), card_a);
+            self.bg_elevated = Color32::from_rgba_unmultiplied(el.r(), el.g(), el.b(), card_a);
+            self.bg_user_msg = Color32::from_rgba_unmultiplied(um.r(), um.g(), um.b(), card_a);
+        }
+
+        self
+    }
+
     pub fn apply(&self, ctx: &egui::Context) {
         let mut visuals = if self.is_light {
             egui::Visuals::light()
@@ -104,16 +170,26 @@ impl Palette {
             egui::Visuals::dark()
         };
         visuals.panel_fill = self.bg_canvas;
-        visuals.window_fill = self.bg_surface;
+        visuals.window_fill = if self.has_custom_bg {
+            Color32::from_rgba_unmultiplied(
+                self.bg_surface.r(),
+                self.bg_surface.g(),
+                self.bg_surface.b(),
+                240,
+            )
+        } else {
+            self.bg_surface
+        };
         visuals.extreme_bg_color = self.bg_sidebar;
         visuals.widgets.inactive.bg_fill = self.bg_elevated;
         visuals.widgets.hovered.bg_fill = if self.is_light {
-            Color32::from_rgb(228, 233, 242)
+            Color32::from_rgba_unmultiplied(222, 228, 240, 220)
         } else {
-            Color32::from_rgb(36, 42, 54)
+            Color32::from_rgba_unmultiplied(44, 52, 68, 220)
         };
         visuals.widgets.noninteractive.fg_stroke.color = self.text_primary;
         visuals.selection.bg_fill = Color32::from_rgb(38, 110, 175);
+        visuals.override_text_color = Some(self.text_primary);
         ctx.set_visuals(visuals);
     }
 }
@@ -190,5 +266,26 @@ mod tests {
                 contrast_ratio(p.accent, p.bg_surface)
             );
         }
+    }
+
+    #[test]
+    fn custom_background_adapts_text_and_sidebar_alpha() {
+        let mut cfg = CustomBackgroundConfig::default();
+        cfg.kind = BackgroundKind::CustomImage;
+        cfg.sidebar_opacity = 0.60;
+        cfg.auto_text_color = true;
+
+        let base = Palette::for_mode(ThemeMode::Dark, false);
+        let adapted_light = base.adapt_for_background(&cfg, Some(0.85));
+        assert!(adapted_light.is_light);
+        assert!(adapted_light.has_custom_bg);
+        assert_eq!(adapted_light.bg_canvas, Color32::TRANSPARENT);
+        assert!(adapted_light.bg_sidebar.a() < 200);
+        assert!(adapted_light.text_primary.r() < 40);
+
+        let adapted_dark = base.adapt_for_background(&cfg, Some(0.12));
+        assert!(!adapted_dark.is_light);
+        assert!(adapted_dark.bg_sidebar.a() < 200);
+        assert!(adapted_dark.text_primary.r() > 220);
     }
 }
