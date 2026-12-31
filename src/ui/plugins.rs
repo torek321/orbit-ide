@@ -15,20 +15,41 @@ pub enum PluginsTab {
     SkillsRules,
     CustomAgents,
     McpServers,
+    Marketplace,
 }
 
 pub fn render_plugins_view(app: &mut OrbitApp, ui: &mut egui::Ui) {
     let p = app.palette();
+    let is_knowledge = app.state.interface_layout == crate::types::InterfaceLayout::Knowledge;
+    if is_knowledge
+        && matches!(
+            app.plugins_tab,
+            PluginsTab::SkillsRules | PluginsTab::CustomAgents | PluginsTab::McpServers
+        )
+    {
+        app.plugins_tab = PluginsTab::Plugins;
+    }
+
     ui.horizontal(|ui| {
         ui.heading(RichText::new("Plugins / Customizations").color(p.text_primary));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("Recargar").clicked() {
                 app.refresh_customizations();
             }
-            if ui
-                .button("Migrar workflows legacy")
-                .on_hover_text("Convierte .agents/workflows/*.md a SKILL.md y respalda .md.bak")
-                .clicked()
+            if !is_knowledge
+                && ui
+                    .button("+ Custom")
+                    .on_hover_text("Registrar un servidor MCP remoto HTTPS en mcp_config.json")
+                    .clicked()
+            {
+                app.plugins_tab = PluginsTab::McpServers;
+                app.show_mcp_add_form = true;
+            }
+            if !is_knowledge
+                && ui
+                    .button("Migrar workflows legacy")
+                    .on_hover_text("Convierte .agents/workflows/*.md a SKILL.md y respalda .md.bak")
+                    .clicked()
             {
                 let report = migrate_legacy_workflows(&app.state.workspace);
                 app.migration_summary = if report.is_empty() {
@@ -60,27 +81,30 @@ pub fn render_plugins_view(app: &mut OrbitApp, ui: &mut egui::Ui) {
     }
 
     ui.horizontal(|ui| {
-        ui.selectable_value(&mut app.plugins_tab, PluginsTab::Plugins, "Plugins");
-        ui.selectable_value(
-            &mut app.plugins_tab,
-            PluginsTab::SkillsRules,
-            format!(
-                "Skills & Rules ({}/{}) · Hooks ({})",
-                app.skills.len(),
-                app.rules.len(),
-                count_hook_handlers(&app.hooks)
-            ),
-        );
-        ui.selectable_value(
-            &mut app.plugins_tab,
-            PluginsTab::CustomAgents,
-            format!("Custom Agents ({})", app.custom_agents.len()),
-        );
-        ui.selectable_value(
-            &mut app.plugins_tab,
-            PluginsTab::McpServers,
-            format!("MCP Servers ({})", app.mcp_config.mcp_servers.len()),
-        );
+        ui.selectable_value(&mut app.plugins_tab, PluginsTab::Plugins, "Installed");
+        if !is_knowledge {
+            ui.selectable_value(
+                &mut app.plugins_tab,
+                PluginsTab::SkillsRules,
+                format!(
+                    "Skills & Rules ({}/{}) · Hooks ({})",
+                    app.skills.len(),
+                    app.rules.len(),
+                    count_hook_handlers(&app.hooks)
+                ),
+            );
+            ui.selectable_value(
+                &mut app.plugins_tab,
+                PluginsTab::CustomAgents,
+                format!("Custom Agents ({})", app.custom_agents.len()),
+            );
+            ui.selectable_value(
+                &mut app.plugins_tab,
+                PluginsTab::McpServers,
+                format!("MCP Servers ({})", app.mcp_config.mcp_servers.len()),
+            );
+        }
+        ui.selectable_value(&mut app.plugins_tab, PluginsTab::Marketplace, "Marketplace");
     });
     ui.separator();
 
@@ -89,6 +113,7 @@ pub fn render_plugins_view(app: &mut OrbitApp, ui: &mut egui::Ui) {
         PluginsTab::SkillsRules => render_skills_and_rules(app, ui),
         PluginsTab::CustomAgents => render_custom_agents(app, ui),
         PluginsTab::McpServers => render_mcp_servers(app, ui),
+        PluginsTab::Marketplace => render_marketplace(app, ui),
     });
 }
 
@@ -521,11 +546,21 @@ fn render_mcp_servers(app: &mut OrbitApp, ui: &mut egui::Ui) {
             .inner_margin(12.0)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new(format!("Avanzado — {}", mcp_config_path().display()))
-                        .size(11.5)
-                        .color(p.text_muted),
-                );
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("Avanzado — {}", mcp_config_path().display()))
+                            .size(11.5)
+                            .color(p.text_muted),
+                    );
+                    if ui.small_button("Copy Config File Path").clicked() {
+                        let path_str = mcp_config_path().display().to_string();
+                        ui.output_mut(|o| o.copied_text = path_str);
+                        app.toast_message = Some((
+                            "Ruta de mcp_config.json copiada".to_string(),
+                            std::time::Instant::now() + std::time::Duration::from_secs(3),
+                        ));
+                    }
+                });
                 ui.add_space(4.0);
                 ui.add(
                     egui::TextEdit::multiline(&mut app.mcp_config_raw)
@@ -546,3 +581,132 @@ fn render_mcp_servers(app: &mut OrbitApp, ui: &mut egui::Ui) {
             });
     }
 }
+
+fn render_marketplace(app: &mut OrbitApp, ui: &mut egui::Ui) {
+    let p = app.palette();
+    ui.label(
+        RichText::new("Catálogo curado local/offline de plantillas de Skills y servidores MCP listos para instalar.")
+            .size(12.5)
+            .color(p.text_muted),
+    );
+    ui.add_space(10.0);
+
+    let skill_templates = [
+        (
+            "code-review",
+            "Revisión de código",
+            "Analiza PRs, seguridad, rendimiento y estilo idiomático en Rust.",
+            "Revisa los cambios buscando bugs, casos borde, rendimiento y adherencia a convenciones Rust.",
+        ),
+        (
+            "test-writer",
+            "Generador de pruebas",
+            "Crea pruebas unitarias y de integración robustas para módulos críticos.",
+            "Escribe tests unitarios claros cubriendo rutas felices, límites y errores.",
+        ),
+        (
+            "docs-writer",
+            "Documentación técnica",
+            "Genera README, guías de arquitectura y docstrings concisos.",
+            "Documenta APIs públicas, decisiones de diseño y pasos de ejecución de forma clara y breve.",
+        ),
+    ];
+
+    ui.label(RichText::new("Plantillas de Skills").strong().size(13.5).color(p.text_primary));
+    ui.add_space(4.0);
+    for (slug, title, desc, body) in skill_templates {
+        let already = app.skills.iter().any(|s| s.name == slug);
+        egui::Frame::none()
+            .fill(p.bg_surface)
+            .stroke(Stroke::new(1.0_f32, p.border))
+            .rounding(Rounding::same(8.0))
+            .inner_margin(10.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(title).strong().size(13.0).color(p.text_primary));
+                        ui.label(RichText::new(desc).size(11.5).color(p.text_muted));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if already {
+                            ui.label(RichText::new("Instalado").size(11.5).color(p.green));
+                        } else if ui.button("Instalar").clicked() {
+                            match create_skill_file(&app.state.workspace, slug, desc, body) {
+                                Ok(_) => {
+                                    app.status_text = format!("Skill '{slug}' instalada");
+                                    app.refresh_customizations();
+                                }
+                                Err(e) => app.status_text = e,
+                            }
+                        }
+                    });
+                });
+            });
+        ui.add_space(6.0);
+    }
+
+    if app.state.interface_layout != crate::types::InterfaceLayout::Knowledge {
+        ui.add_space(10.0);
+        ui.label(RichText::new("Plantillas de MCP").strong().size(13.5).color(p.text_primary));
+        ui.add_space(4.0);
+        let mcp_templates = [
+            ("context7", "Context7 Docs MCP", "https://mcp.context7.com/mcp", "Documentación actualizada de librerías."),
+            ("filesystem-local", "Filesystem Local (stdio)", "stdio://npx -y @modelcontextprotocol/server-filesystem .", "Acceso estructurado al workspace."),
+        ];
+        for (name, title, endpoint, desc) in mcp_templates {
+            let already = app.mcp_config.mcp_servers.contains_key(name);
+            egui::Frame::none()
+                .fill(p.bg_surface)
+                .stroke(Stroke::new(1.0_f32, p.border))
+                .rounding(Rounding::same(8.0))
+                .inner_margin(10.0)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(title).strong().size(13.0).color(p.text_primary));
+                            ui.label(RichText::new(desc).size(11.5).color(p.text_muted));
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if already {
+                                ui.label(RichText::new("Configurado").size(11.5).color(p.green));
+                            } else if ui.button("Añadir").clicked() {
+                                let cfg = if let Some(cmd) = endpoint.strip_prefix("stdio://") {
+                                    let mut parts = cmd.split_whitespace();
+                                    let bin = parts.next().unwrap_or("npx").to_string();
+                                    let args: Vec<String> = parts.map(|s| s.to_string()).collect();
+                                    McpServerConfig {
+                                        command: Some(bin),
+                                        args,
+                                        url: None,
+                                        env: Default::default(),
+                                        headers: Default::default(),
+                                    }
+                                } else {
+                                    McpServerConfig {
+                                        command: None,
+                                        args: Vec::new(),
+                                        url: Some(endpoint.to_string()),
+                                        env: Default::default(),
+                                        headers: Default::default(),
+                                    }
+                                };
+                                match add_mcp_server(&mut app.mcp_config, name.to_string(), cfg) {
+                                    Ok(raw) => {
+                                        app.mcp_config_raw = raw;
+                                        app.state.mcp_enabled.insert(name.to_string(), true);
+                                        app.status_text = format!("MCP '{name}' añadido");
+                                        app.persist();
+                                    }
+                                    Err(e) => app.status_text = e,
+                                }
+                            }
+                        });
+                    });
+                });
+            ui.add_space(6.0);
+        }
+    }
+}
+

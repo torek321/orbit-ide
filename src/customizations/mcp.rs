@@ -231,28 +231,39 @@ fn discover_http(
         "params": {
             "protocolVersion": "2025-03-26",
             "capabilities": {},
-            "clientInfo": { "name": "orbit-ide", "version": "0.2.0" }
+            "clientInfo": { "name": "orbit-ide", "version": "0.2.13" }
         }
     });
-    let _ = call_http(cfg, &init)?;
+    let (_, sid) = call_http_with_session(cfg, &init, None)?;
+    let _ = call_http_with_session(
+        cfg,
+        &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        sid.as_deref(),
+    );
 
-    let tools_resp = call_http(
+    let (tools_resp, _) = call_http_with_session(
         cfg,
         &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
+        sid.as_deref(),
     )?;
     let tools = extract_tools(name, &tools_resp);
 
-    let resources = call_http(
+    let resources = call_http_with_session(
         cfg,
         &json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list", "params": {} }),
+        sid.as_deref(),
     )
-    .map(|v| extract_resources(name, &v))
+    .map(|(v, _)| extract_resources(name, &v))
     .unwrap_or_default();
 
     Ok((tools, resources))
 }
 
-fn call_http(cfg: &McpServerConfig, payload: &Value) -> Result<Value, String> {
+fn call_http_with_session(
+    cfg: &McpServerConfig,
+    payload: &Value,
+    session_id: Option<&str>,
+) -> Result<(Value, Option<String>), String> {
     let url = cfg.url.as_deref().ok_or("Missing MCP url")?;
     let client = Client::builder()
         .timeout(Duration::from_secs(20))
@@ -264,24 +275,76 @@ fn call_http(cfg: &McpServerConfig, payload: &Value) -> Result<Value, String> {
         .header("Accept", "application/json, text/event-stream")
         .header("Content-Type", "application/json")
         .json(payload);
+    if let Some(sid) = session_id {
+        req = req.header("Mcp-Session-Id", sid);
+    }
     for (k, v) in &cfg.headers {
         req = req.header(k, v);
     }
 
     let resp = req.send().map_err(|e| format!("MCP HTTP error: {e}"))?;
     let status = resp.status();
+    let new_sid = resp
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string())
+        .or_else(|| session_id.map(|s| s.to_string()));
     let text = resp.text().map_err(|e| format!("Read body error: {e}"))?;
     if !status.is_success() {
         return Err(format!("MCP HTTP {status}: {text}"));
     }
-    parse_json_or_sse_response(&text)
+    if text.trim().is_empty() {
+        return Ok((json!({ "result": {} }), new_sid));
+    }
+    Ok((parse_json_or_sse_response(&text)?, new_sid))
+}
+
+fn call_http(cfg: &McpServerConfig, payload: &Value) -> Result<Value, String> {
+    let init = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": { "name": "orbit-ide", "version": "0.2.13" }
+        }
+    });
+    let (_, sid) = call_http_with_session(cfg, &init, None)?;
+    let _ = call_http_with_session(
+        cfg,
+        &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        sid.as_deref(),
+    );
+    let (val, _) = call_http_with_session(cfg, payload, sid.as_deref())?;
+    Ok(val)
 }
 
 fn spawn_stdio(cfg: &McpServerConfig) -> Result<Child, String> {
     let cmd = cfg.command.as_deref().ok_or("Missing MCP command")?;
-    let mut c = Command::new(cmd);
-    c.args(&cfg.args)
-        .envs(&cfg.env)
+    let mut c = {
+        #[cfg(target_os = "windows")]
+        {
+            let lower = cmd.to_lowercase();
+            if lower.ends_with(".exe") {
+                let mut ch = Command::new(cmd);
+                ch.args(&cfg.args);
+                ch
+            } else {
+                let mut ch = Command::new("cmd");
+                ch.arg("/C").arg(cmd).args(&cfg.args);
+                ch
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let mut ch = Command::new(cmd);
+            ch.args(&cfg.args);
+            ch
+        }
+    };
+    c.envs(&cfg.env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -312,6 +375,7 @@ fn stdio_roundtrip(child: &mut Child, payload: &Value, send_init: bool) -> Resul
     let mut stdin = child.stdin.take().ok_or("Missing stdin")?;
     let stdout = child.stdout.take().ok_or("Missing stdout")?;
     let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
 
     if send_init {
         let init = json!({
@@ -321,22 +385,35 @@ fn stdio_roundtrip(child: &mut Child, payload: &Value, send_init: bool) -> Resul
             "params": {
                 "protocolVersion": "2025-03-26",
                 "capabilities": {},
-                "clientInfo": { "name": "orbit-ide", "version": "0.2.0" }
+                "clientInfo": { "name": "orbit-ide", "version": "0.2.13" }
             }
         });
         writeln!(stdin, "{init}").map_err(|e| format!("stdin init write: {e}"))?;
+        stdin.flush().map_err(|e| format!("flush: {e}"))?;
+        // Wait for the matching initialize response (id == 1) before sending initialized notification
+        for _ in 0..32 {
+            line.clear();
+            let n = reader.read_line(&mut line).map_err(|e| format!("stdout init read: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            let trimmed = line.trim();
+            if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+                if val.get("id").and_then(|v| v.as_i64()) == Some(1) {
+                    break;
+                }
+            }
+        }
         let notif = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
         writeln!(stdin, "{notif}").map_err(|e| format!("stdin notif write: {e}"))?;
         stdin.flush().map_err(|e| format!("flush: {e}"))?;
-        let mut ignore = String::new();
-        let _ = reader.read_line(&mut ignore);
     }
 
     writeln!(stdin, "{payload}").map_err(|e| format!("stdin write: {e}"))?;
     stdin.flush().map_err(|e| format!("flush: {e}"))?;
 
-    let mut line = String::new();
-    for _ in 0..8 {
+    let target_id = payload.get("id");
+    for _ in 0..64 {
         line.clear();
         let n = reader.read_line(&mut line).map_err(|e| format!("stdout read: {e}"))?;
         if n == 0 {
@@ -345,7 +422,10 @@ fn stdio_roundtrip(child: &mut Child, payload: &Value, send_init: bool) -> Resul
         let trimmed = line.trim();
         if trimmed.starts_with('{') {
             if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-                if val.get("id") == payload.get("id") || val.get("result").is_some() || val.get("error").is_some() {
+                if target_id.is_some() && val.get("id") == target_id {
+                    return Ok(val);
+                }
+                if target_id.is_none() && (val.get("result").is_some() || val.get("error").is_some()) {
                     return Ok(val);
                 }
             }

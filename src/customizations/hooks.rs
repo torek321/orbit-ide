@@ -180,9 +180,86 @@ pub fn parse_hooks_value(v: &Value) -> Result<HooksMap, String> {
     serde_json::from_value(v.clone()).map_err(|e| format!("Invalid hooks.json: {e}"))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LifecycleHookEvent {
+    SessionStart,
+    PreInvocation,
+    PostInvocation,
+    Stop,
+}
+
+impl LifecycleHookEvent {
+    pub fn label(self) -> &'static str {
+        match self {
+            LifecycleHookEvent::SessionStart => "SessionStart",
+            LifecycleHookEvent::PreInvocation => "PreInvocation",
+            LifecycleHookEvent::PostInvocation => "PostInvocation",
+            LifecycleHookEvent::Stop => "Stop",
+        }
+    }
+}
+
+/// Runs all enabled handlers for a lifecycle hook event synchronously (call from a worker thread).
+pub fn run_lifecycle_hooks(
+    hooks: &HooksMap,
+    event: LifecycleHookEvent,
+    workspace: &str,
+    security: &EffectiveSecurity,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (name, spec) in hooks {
+        if !spec.enabled {
+            continue;
+        }
+        let handlers = match event {
+            LifecycleHookEvent::SessionStart => &spec.session_start,
+            LifecycleHookEvent::PreInvocation => &spec.pre_invocation,
+            LifecycleHookEvent::PostInvocation => &spec.post_invocation,
+            LifecycleHookEvent::Stop => &spec.stop,
+        };
+        for h in handlers {
+            if h.kind != "command" || h.command.trim().is_empty() {
+                continue;
+            }
+            let mut scoped_sec = security.clone();
+            scoped_sec.command_timeout_secs = h.timeout.max(3).min(60);
+            let res = run_sandboxed_command(workspace, &h.command, &scoped_sec);
+            if !res.output.trim().is_empty() {
+                notes.push(format!("[hook:{name}:{}] {}", event.label(), res.output.trim()));
+            }
+        }
+    }
+    notes
+}
+
+/// Fires lifecycle hooks asynchronously on a background thread so the egui UI thread never blocks.
+pub fn spawn_lifecycle_hooks(
+    hooks: HooksMap,
+    event: LifecycleHookEvent,
+    workspace: String,
+    security: EffectiveSecurity,
+) {
+    let has_any = hooks.values().any(|s| {
+        s.enabled
+            && match event {
+                LifecycleHookEvent::SessionStart => !s.session_start.is_empty(),
+                LifecycleHookEvent::PreInvocation => !s.pre_invocation.is_empty(),
+                LifecycleHookEvent::PostInvocation => !s.post_invocation.is_empty(),
+                LifecycleHookEvent::Stop => !s.stop.is_empty(),
+            }
+    });
+    if !has_any {
+        return;
+    }
+    std::thread::spawn(move || {
+        let _ = run_lifecycle_hooks(&hooks, event, &workspace, &security);
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::{AccessPolicy, PermissionMode, SecurityPolicy};
 
     #[test]
     fn matcher_handles_wildcards_and_alternations() {
@@ -193,4 +270,44 @@ mod tests {
         assert!(matches_tool_pattern("run_command|write_file", "write_file"));
         assert!(matches_tool_pattern("mcp_.*", "mcp_sqlite_query"));
     }
+
+    #[test]
+    fn lifecycle_hooks_run_enabled_events_and_skip_disabled() {
+        let raw = serde_json::json!({
+            "active": {
+                "enabled": true,
+                "SessionStart": [{ "type": "command", "command": "echo start_ok", "timeout": 5 }],
+                "PreInvocation": [{ "type": "command", "command": "echo pre_ok", "timeout": 5 }],
+                "PostInvocation": [{ "type": "command", "command": "echo post_ok", "timeout": 5 }],
+                "Stop": [{ "type": "command", "command": "echo stop_ok", "timeout": 5 }]
+            },
+            "muted": {
+                "enabled": false,
+                "SessionStart": [{ "type": "command", "command": "echo should_not_run", "timeout": 5 }]
+            }
+        });
+        let map = parse_hooks_value(&raw).expect("valid hooks map");
+        assert_eq!(count_hook_handlers(&map), 5);
+        let policy = SecurityPolicy {
+            tool_policy: PermissionMode::Turbo,
+            non_workspace_access: AccessPolicy::Allow,
+            internet_policy: AccessPolicy::Allow,
+            ..Default::default()
+        };
+        let sec = EffectiveSecurity::resolve(&policy, None);
+        let ws = std::env::temp_dir().to_string_lossy().to_string();
+        let s = run_lifecycle_hooks(&map, LifecycleHookEvent::SessionStart, &ws, &sec);
+        assert!(s.iter().any(|l| l.contains("start_ok")));
+        assert!(!s.iter().any(|l| l.contains("should_not_run")));
+        assert!(run_lifecycle_hooks(&map, LifecycleHookEvent::PreInvocation, &ws, &sec)
+            .iter()
+            .any(|l| l.contains("pre_ok")));
+        assert!(run_lifecycle_hooks(&map, LifecycleHookEvent::PostInvocation, &ws, &sec)
+            .iter()
+            .any(|l| l.contains("post_ok")));
+        assert!(run_lifecycle_hooks(&map, LifecycleHookEvent::Stop, &ws, &sec)
+            .iter()
+            .any(|l| l.contains("stop_ok")));
+    }
 }
+

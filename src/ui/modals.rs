@@ -608,3 +608,333 @@ pub fn render_question_modal(app: &mut OrbitApp, ctx: &egui::Context) {
         app.question_custom_input.clear();
     }
 }
+
+#[derive(Clone)]
+enum PaletteAction {
+    NewChat,
+    OpenView(crate::ui::MainView),
+    ToggleAuxPanel,
+    OpenModelMenu,
+    SwitchTheme(crate::types::ThemeMode),
+    SwitchSession(String),
+    SwitchProject(String, String),
+    InsertSlash(String),
+}
+
+struct PaletteEntry {
+    group: &'static str,
+    title: String,
+    subtitle: String,
+    action: PaletteAction,
+}
+
+/// Simple fuzzy/prefix score for command palette filtering (higher = better match).
+pub fn palette_match_score(query: &str, haystack: &str) -> Option<i32> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Some(0);
+    }
+    let h = haystack.to_lowercase();
+    if h.starts_with(&q) {
+        return Some(1000 - h.len() as i32);
+    }
+    if let Some(pos) = h.find(&q) {
+        return Some(600 - pos as i32 * 2 - h.len() as i32);
+    }
+    // Subsequence match
+    let mut chars = h.chars();
+    let mut score = 200i32;
+    for qc in q.chars() {
+        let mut found = false;
+        for hc in chars.by_ref() {
+            if hc == qc {
+                found = true;
+                score += 8;
+                break;
+            }
+            score -= 1;
+        }
+        if !found {
+            return None;
+        }
+    }
+    Some(score)
+}
+
+pub fn render_command_palette(app: &mut OrbitApp, ctx: &egui::Context) {
+    if !app.show_command_palette {
+        return;
+    }
+    let p = app.palette();
+
+    let mut entries = vec![
+        PaletteEntry {
+            group: "Acción",
+            title: "Nueva conversación".to_string(),
+            subtitle: "Ctrl+N".to_string(),
+            action: PaletteAction::NewChat,
+        },
+        PaletteEntry {
+            group: "Acción",
+            title: "Alternar panel auxiliar".to_string(),
+            subtitle: "Ctrl+B".to_string(),
+            action: PaletteAction::ToggleAuxPanel,
+        },
+        PaletteEntry {
+            group: "Acción",
+            title: "Cambiar modelo".to_string(),
+            subtitle: app.state.provider.model.clone(),
+            action: PaletteAction::OpenModelMenu,
+        },
+        PaletteEntry {
+            group: "Vista",
+            title: "Ir a Chat".to_string(),
+            subtitle: "Conversación principal".to_string(),
+            action: PaletteAction::OpenView(crate::ui::MainView::Chat),
+        },
+        PaletteEntry {
+            group: "Vista",
+            title: "Ir a Proyectos".to_string(),
+            subtitle: "Workspaces y repositorios".to_string(),
+            action: PaletteAction::OpenView(crate::ui::MainView::Projects),
+        },
+        PaletteEntry {
+            group: "Vista",
+            title: "Ir a Tareas programadas".to_string(),
+            subtitle: "Scheduler cron / one-off".to_string(),
+            action: PaletteAction::OpenView(crate::ui::MainView::Scheduler),
+        },
+        PaletteEntry {
+            group: "Vista",
+            title: "Ir a Plugins / Customizations".to_string(),
+            subtitle: "Skills, Rules, Agents, MCP y Marketplace".to_string(),
+            action: PaletteAction::OpenView(crate::ui::MainView::Plugins),
+        },
+        PaletteEntry {
+            group: "Vista",
+            title: "Ir a Ajustes".to_string(),
+            subtitle: "Ctrl+,".to_string(),
+            action: PaletteAction::OpenView(crate::ui::MainView::Settings),
+        },
+    ];
+
+    for mode in [
+        crate::types::ThemeMode::Dark,
+        crate::types::ThemeMode::Light,
+        crate::types::ThemeMode::System,
+        crate::types::ThemeMode::Classic,
+    ] {
+        entries.push(PaletteEntry {
+            group: "Tema",
+            title: format!("Tema: {}", mode.label()),
+            subtitle: "Cambiar apariencia".to_string(),
+            action: PaletteAction::SwitchTheme(mode),
+        });
+    }
+
+    for sc in crate::slash_commands::slash_catalog() {
+        entries.push(PaletteEntry {
+            group: "Comando",
+            title: sc.trigger.to_string(),
+            subtitle: sc.description.to_string(),
+            action: PaletteAction::InsertSlash(format!("{} ", sc.trigger)),
+        });
+    }
+
+    for proj in &app.state.projects {
+        entries.push(PaletteEntry {
+            group: "Proyecto",
+            title: proj.name.clone(),
+            subtitle: proj.path.clone(),
+            action: PaletteAction::SwitchProject(proj.id.clone(), proj.path.clone()),
+        });
+    }
+
+    for sess in app.state.sessions.iter().take(12) {
+        entries.push(PaletteEntry {
+            group: "Chat",
+            title: sess.title.clone(),
+            subtitle: format!("{} mensajes", sess.messages.len()),
+            action: PaletteAction::SwitchSession(sess.id.clone()),
+        });
+    }
+
+    let query = app.palette_query.clone();
+    let mut scored: Vec<(i32, PaletteEntry)> = entries
+        .into_iter()
+        .filter_map(|e| {
+            let text = format!("{} {} {}", e.group, e.title, e.subtitle);
+            palette_match_score(&query, &text).map(|sc| (sc, e))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.truncate(14);
+
+    if scored.is_empty() {
+        app.palette_selected = 0;
+    } else if app.palette_selected >= scored.len() {
+        app.palette_selected = scored.len() - 1;
+    }
+
+    let move_down = ctx.input(|i| i.key_pressed(egui::Key::ArrowDown));
+    let move_up = ctx.input(|i| i.key_pressed(egui::Key::ArrowUp));
+    let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
+    if move_down && !scored.is_empty() {
+        app.palette_selected = (app.palette_selected + 1) % scored.len();
+    }
+    if move_up && !scored.is_empty() {
+        app.palette_selected = if app.palette_selected == 0 {
+            scored.len() - 1
+        } else {
+            app.palette_selected - 1
+        };
+    }
+
+    let mut chosen: Option<PaletteAction> = None;
+    let mut close_now = false;
+
+    egui::Window::new("orbit_command_palette")
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(false)
+        .fixed_size(Vec2::new(560.0, 410.0))
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::new(0.0, -30.0))
+        .frame(
+            egui::Frame::window(&ctx.style())
+                .fill(p.bg_surface)
+                .stroke(Stroke::new(1.0_f32, p.border_active))
+                .rounding(12.0)
+                .inner_margin(14.0),
+        )
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Ctrl+K").size(11.0).color(p.accent).strong());
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut app.palette_query)
+                        .hint_text("Buscar chats, proyectos, comandos, vistas o temas...")
+                        .desired_width(430.0),
+                );
+                resp.request_focus();
+                if ui.small_button("Esc").clicked() {
+                    close_now = true;
+                }
+            });
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(4.0);
+
+            egui::ScrollArea::vertical()
+                .max_height(330.0)
+                .show(ui, |ui| {
+                    if scored.is_empty() {
+                        ui.label(RichText::new("Sin coincidencias.").size(12.0).color(p.text_muted));
+                    }
+                    for (idx, (_, entry)) in scored.iter().enumerate() {
+                        let is_sel = idx == app.palette_selected;
+                        let bg = if is_sel {
+                            p.bg_elevated
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        let resp = egui::Frame::none()
+                            .fill(bg)
+                            .rounding(6.0)
+                            .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("[{}]", entry.group))
+                                            .size(10.5)
+                                            .color(p.text_muted),
+                                    );
+                                    ui.label(
+                                        RichText::new(&entry.title)
+                                            .size(12.5)
+                                            .color(p.text_primary)
+                                            .strong(),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new(&entry.subtitle)
+                                                    .size(11.0)
+                                                    .color(p.text_muted),
+                                            );
+                                        },
+                                    );
+                                });
+                            })
+                            .response;
+                        let click = ui.interact(
+                            resp.rect,
+                            ui.id().with(("palette_row", idx)),
+                            egui::Sense::click(),
+                        );
+                        if click.clicked() {
+                            chosen = Some(entry.action.clone());
+                        } else if click.hovered() {
+                            app.palette_selected = idx;
+                        }
+                    }
+                });
+        });
+
+    if enter && chosen.is_none() {
+        if let Some((_, entry)) = scored.get(app.palette_selected) {
+            chosen = Some(entry.action.clone());
+        }
+    }
+
+    if let Some(action) = chosen {
+        app.show_command_palette = false;
+        app.palette_query.clear();
+        app.palette_selected = 0;
+        match action {
+            PaletteAction::NewChat => app.new_conversation(),
+            PaletteAction::OpenView(v) => app.active_view = v,
+            PaletteAction::ToggleAuxPanel => app.show_aux_panel = !app.show_aux_panel,
+            PaletteAction::OpenModelMenu => app.show_model_menu = true,
+            PaletteAction::SwitchTheme(mode) => {
+                app.state.theme = mode;
+                app.applied_theme = None;
+                app.persist();
+            }
+            PaletteAction::SwitchSession(id) => {
+                app.switch_session(&id);
+                app.active_view = crate::ui::MainView::Chat;
+            }
+            PaletteAction::SwitchProject(pid, path) => {
+                app.state.active_project_id = Some(pid);
+                app.state.workspace = path.clone();
+                app.current_dir = std::path::PathBuf::from(path);
+                app.refresh_dir();
+                app.refresh_customizations();
+                app.active_view = crate::ui::MainView::Chat;
+                app.persist();
+            }
+            PaletteAction::InsertSlash(cmd) => {
+                app.prompt_input = cmd;
+                app.active_view = crate::ui::MainView::Chat;
+            }
+        }
+    } else if close_now {
+        app.show_command_palette = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn palette_match_score_ranks_prefix_over_fuzzy() {
+        let p = palette_match_score("aj", "Ajustes").expect("prefix");
+        let c = palette_match_score("aj", "Ir a Ajustes").expect("contains");
+        let f = palette_match_score("aj", "Alternar json").expect("fuzzy");
+        assert!(p > c);
+        assert!(c > f);
+        assert!(palette_match_score("xyz", "Ajustes").is_none());
+    }
+}
+

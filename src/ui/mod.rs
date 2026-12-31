@@ -74,6 +74,9 @@ pub struct OrbitApp {
     pub show_model_menu: bool,
     pub show_permissions_menu: bool,
     pub show_usage_window: bool,
+    pub show_command_palette: bool,
+    pub palette_query: String,
+    pub palette_selected: usize,
 
     pub status_text: String,
     pub toast_message: Option<(String, Instant)>,
@@ -242,6 +245,9 @@ impl OrbitApp {
             show_model_menu: false,
             show_permissions_menu: false,
             show_usage_window: false,
+            show_command_palette: false,
+            palette_query: String::new(),
+            palette_selected: 0,
             status_text: "Listo".to_string(),
             toast_message: None,
             is_busy: false,
@@ -753,6 +759,13 @@ impl OrbitApp {
                             self.scroll_to_bottom = true;
                         }
                     }
+                    let sec = self.effective_security();
+                    crate::customizations::hooks::spawn_lifecycle_hooks(
+                        self.hooks.clone(),
+                        crate::customizations::hooks::LifecycleHookEvent::Stop,
+                        self.state.workspace.clone(),
+                        sec,
+                    );
                     self.persist();
                 }
             }
@@ -854,6 +867,13 @@ impl OrbitApp {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.show_model_menu = false;
             self.show_permissions_menu = false;
+            self.show_command_palette = false;
+        }
+        if ctx.input(|i| i.modifiers.ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::K)) {
+            self.show_command_palette = !self.show_command_palette;
+            if self.show_command_palette {
+                self.palette_selected = 0;
+            }
         }
         let sc = self.state.shortcuts.clone();
         if let Some(k) = parse_key_name(&sc.new_chat_key) {
@@ -1033,6 +1053,7 @@ impl eframe::App for OrbitApp {
         render_permissions_menu(self, ctx);
         render_usage_window(self, ctx);
         render_question_modal(self, ctx);
+        modals::render_command_palette(self, ctx);
     }
 }
 
