@@ -313,6 +313,9 @@ impl OrbitApp {
     }
 
     fn ensure_theme(&mut self, ctx: &egui::Context) {
+        if self.state.theme == ThemeMode::System && self.applied_theme != Some(ThemeMode::System) {
+            self.system_prefers_light = detect_system_light_theme(ctx);
+        }
         let eff_luma = self
             .background_engine
             .effective_luminance(&self.state.background, self.system_prefers_light);
@@ -322,9 +325,6 @@ impl OrbitApp {
         }
         self.applied_theme = Some(self.state.theme);
         self.last_applied_luma_bucket = bucket;
-        if self.state.theme == ThemeMode::System {
-            self.system_prefers_light = detect_system_light_theme(ctx);
-        }
         self.palette().apply(ctx);
     }
 

@@ -144,8 +144,11 @@ impl BackgroundEngine {
         self.ensure_loaded(ctx, cfg);
 
         let rect = ctx.screen_rect();
-        let layer = egui::LayerId::new(egui::Order::Background, egui::Id::new("orbit_custom_bg"));
-        let painter = ctx.layer_painter(layer);
+        // Paint directly onto LayerId::background() (the exact layer used by TopBottomPanel,
+        // SidePanel, and CentralPanel) BEFORE any panel renders. Using a separate Order::Background
+        // LayerId causes egui's GraphicLayers::drain() to draw it in the unregistered-areas pass
+        // ON TOP of every panel, completely hiding the UI.
+        let painter = ctx.layer_painter(egui::LayerId::background());
 
         // Always fill a solid base behind translucent layers
         painter.rect_filled(rect, 0.0, base_canvas);
@@ -354,38 +357,101 @@ fn compute_cover_uv(rect_size: Vec2, tex_size: Vec2) -> Rect {
     }
 }
 
-fn paint_aurora(painter: &egui::Painter, rect: Rect, t: f32) {
-    painter.rect_filled(rect, 0.0, Color32::from_rgb(8, 12, 22));
-    let bands = [
-        (0.28_f32, 0.08_f32, 1.1_f32, Color32::from_rgba_unmultiplied(40, 200, 165, 36)),
-        (0.45_f32, 0.10_f32, 0.7_f32, Color32::from_rgba_unmultiplied(64, 150, 240, 32)),
-        (0.62_f32, 0.09_f32, 0.9_f32, Color32::from_rgba_unmultiplied(150, 96, 245, 28)),
-    ];
-    let steps = 28;
-    for (idx, (y_base, amp, speed, col)) in bands.iter().enumerate() {
-        let phase = t * *speed + idx as f32 * 2.1;
-        let mut prev_pos: Option<Pos2> = None;
-        for s in 0..=steps {
-            let u = s as f32 / steps as f32;
-            let x = rect.left() + u * rect.width();
-            let wave = (u * TAU * 1.4 + phase).sin() * *amp * rect.height()
-                + (u * TAU * 0.7 - phase * 0.6).cos() * (*amp * 0.5) * rect.height();
-            let y = rect.top() + rect.height() * *y_base + wave;
-            let pos = Pos2::new(x, y);
-            if let Some(prev) = prev_pos {
-                painter.line_segment([prev, pos], Stroke::new(rect.height() * 0.20, *col));
-            }
-            prev_pos = Some(pos);
+fn paint_soft_glow_orb(painter: &egui::Painter, center: Pos2, radius: f32, rgb: (u8, u8, u8), peak_alpha: f32) {
+    let segs = 40usize;
+    let mut mesh = egui::Mesh::default();
+    let white_uv = egui::pos2(0.0, 0.0);
+    // Boost peak slightly compared to stacked circles since a single triangle fan doesn't accumulate
+    let c_alpha = (peak_alpha * 4.5).clamp(0.0, 120.0) as u8;
+    if c_alpha == 0 {
+        return;
+    }
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: center,
+        uv: white_uv,
+        color: Color32::from_rgba_unmultiplied(rgb.0, rgb.1, rgb.2, c_alpha),
+    });
+    let rim_col = Color32::from_rgba_unmultiplied(rgb.0, rgb.1, rgb.2, 0);
+    for i in 0..=segs {
+        let ang = (i as f32 / segs as f32) * TAU;
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: Pos2::new(center.x + radius * ang.cos(), center.y + radius * ang.sin()),
+            uv: white_uv,
+            color: rim_col,
+        });
+        if i > 0 {
+            mesh.indices.extend_from_slice(&[0, i as u32, (i + 1) as u32]);
         }
     }
-    // Soft glowing orbs
-    let cx = rect.center().x + (t * 0.25).sin() * rect.width() * 0.24;
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn paint_aurora_ribbon(
+    painter: &egui::Painter,
+    rect: Rect,
+    y_base: f32,
+    amp: f32,
+    half_height: f32,
+    freq: f32,
+    phase: f32,
+    rgb: (u8, u8, u8),
+    peak_alpha: u8,
+) {
+    let steps = 56usize;
+    let mut mesh = egui::Mesh::default();
+    let edge_col = Color32::from_rgba_unmultiplied(rgb.0, rgb.1, rgb.2, 0);
+    let mid_col = Color32::from_rgba_unmultiplied(rgb.0, rgb.1, rgb.2, peak_alpha);
+    let white_uv = egui::pos2(0.0, 0.0);
+
+    for s in 0..=steps {
+        let u = s as f32 / steps as f32;
+        let x = rect.left() + u * rect.width();
+        let wave = (u * TAU * freq + phase).sin() * amp * rect.height()
+            + (u * TAU * (freq * 0.5) - phase * 0.65).cos() * (amp * 0.45) * rect.height();
+        let y_mid = rect.top() + rect.height() * y_base + wave;
+        let local_hh = half_height * rect.height() * (0.82 + 0.18 * (u * TAU * 0.9 + phase * 0.5).sin());
+
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: Pos2::new(x, y_mid - local_hh),
+            uv: white_uv,
+            color: edge_col,
+        });
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: Pos2::new(x, y_mid),
+            uv: white_uv,
+            color: mid_col,
+        });
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: Pos2::new(x, y_mid + local_hh),
+            uv: white_uv,
+            color: edge_col,
+        });
+
+        if s > 0 {
+            let base = (s * 3) as u32;
+            let prev = base - 3;
+            // Top feathered half
+            mesh.indices.extend_from_slice(&[prev, base, prev + 1, prev + 1, base, base + 1]);
+            // Bottom feathered half
+            mesh.indices.extend_from_slice(&[prev + 1, base + 1, prev + 2, prev + 2, base + 1, base + 2]);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn paint_aurora(painter: &egui::Painter, rect: Rect, t: f32) {
+    painter.rect_filled(rect, 0.0, Color32::from_rgb(7, 11, 20));
+    paint_aurora_ribbon(painter, rect, 0.30, 0.07, 0.18, 1.15, t * 0.45, (32, 208, 168), 64);
+    paint_aurora_ribbon(painter, rect, 0.46, 0.085, 0.21, 0.95, t * 0.34 + 2.1, (54, 152, 242), 56);
+    paint_aurora_ribbon(painter, rect, 0.62, 0.075, 0.19, 1.25, t * 0.39 + 4.3, (146, 92, 242), 48);
+
+    // Soft feathered ambient glow orbs
+    let cx = rect.center().x + (t * 0.22).sin() * rect.width() * 0.24;
     let cy = rect.top() + rect.height() * 0.30 + (t * 0.18).cos() * rect.height() * 0.12;
-    painter.circle_filled(
-        Pos2::new(cx, cy),
-        rect.height().max(rect.width()) * 0.26,
-        Color32::from_rgba_unmultiplied(50, 195, 220, 22),
-    );
+    paint_soft_glow_orb(painter, Pos2::new(cx, cy), rect.height().max(rect.width()) * 0.30, (44, 198, 224), 10.0);
+    let cx2 = rect.center().x - (t * 0.17).cos() * rect.width() * 0.22;
+    let cy2 = rect.top() + rect.height() * 0.68 + (t * 0.15).sin() * rect.height() * 0.10;
+    paint_soft_glow_orb(painter, Pos2::new(cx2, cy2), rect.height().max(rect.width()) * 0.28, (124, 88, 236), 8.0);
 }
 
 fn paint_starfield(painter: &egui::Painter, rect: Rect, t: f32) {
@@ -426,22 +492,22 @@ fn paint_starfield(painter: &egui::Painter, rect: Rect, t: f32) {
 fn paint_animated_gradient(painter: &egui::Painter, rect: Rect, t: f32) {
     let shift_a = (t * 0.22).sin() * 0.5 + 0.5;
     let shift_b = (t * 0.17 + 1.7).cos() * 0.5 + 0.5;
-    let base_r = (16.0 + shift_a * 28.0) as u8;
-    let base_g = (18.0 + shift_b * 22.0) as u8;
-    let base_b = (38.0 + (1.0 - shift_a) * 32.0) as u8;
+    let base_r = (14.0 + shift_a * 24.0) as u8;
+    let base_g = (18.0 + shift_b * 20.0) as u8;
+    let base_b = (36.0 + (1.0 - shift_a) * 30.0) as u8;
     painter.rect_filled(rect, 0.0, Color32::from_rgb(base_r, base_g, base_b));
 
     let p1 = Pos2::new(
-        rect.left() + rect.width() * (0.25 + 0.35 * (t * 0.31).sin()),
-        rect.top() + rect.height() * (0.30 + 0.25 * (t * 0.23).cos()),
+        rect.left() + rect.width() * (0.28 + 0.26 * (t * 0.31).sin()),
+        rect.top() + rect.height() * (0.32 + 0.22 * (t * 0.23).cos()),
     );
     let p2 = Pos2::new(
-        rect.left() + rect.width() * (0.75 - 0.30 * (t * 0.27).cos()),
-        rect.top() + rect.height() * (0.70 - 0.25 * (t * 0.19).sin()),
+        rect.left() + rect.width() * (0.72 - 0.24 * (t * 0.27).cos()),
+        rect.top() + rect.height() * (0.68 - 0.22 * (t * 0.19).sin()),
     );
-    let rad = rect.width().max(rect.height()) * 0.42;
-    painter.circle_filled(p1, rad, Color32::from_rgba_unmultiplied(38, 178, 150, 34));
-    painter.circle_filled(p2, rad, Color32::from_rgba_unmultiplied(128, 92, 232, 34));
+    let rad = rect.width().max(rect.height()) * 0.46;
+    paint_soft_glow_orb(painter, p1, rad, (36, 186, 158), 14.0);
+    paint_soft_glow_orb(painter, p2, rad, (128, 92, 236), 14.0);
 }
 
 #[cfg(target_os = "windows")]
