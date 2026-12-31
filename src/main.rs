@@ -13,6 +13,7 @@ mod terminal;
 mod tools;
 mod types;
 mod ui;
+mod updater;
 
 use ui::OrbitApp;
 

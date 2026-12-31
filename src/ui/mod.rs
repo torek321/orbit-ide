@@ -134,6 +134,7 @@ pub struct OrbitApp {
     scheduler_pending: usize,
     pub mcp_discover_rx: Option<Receiver<(bool, Vec<McpServerStatus>)>>,
     customizations_rx: Option<Receiver<LoadedCustomizations>>,
+    update_rx: Option<Receiver<Option<String>>>,
 
     // Settings & MCP list UI state
     pub settings_section: SettingsSection,
@@ -210,6 +211,15 @@ impl OrbitApp {
         }
 
         let (scheduler_tx, scheduler_rx) = mpsc::channel();
+        let update_rx = if state.auto_check_updates {
+            let (u_tx, u_rx) = mpsc::channel();
+            thread::spawn(move || {
+                let _ = u_tx.send(crate::updater::check_and_stage_update_background());
+            });
+            Some(u_rx)
+        } else {
+            None
+        };
 
         let mut app = Self {
             state,
@@ -273,6 +283,7 @@ impl OrbitApp {
             scheduler_pending: 0,
             mcp_discover_rx: None,
             customizations_rx: Some(cust_rx),
+            update_rx,
             settings_section: SettingsSection::General,
             settings_search: String::new(),
             show_mcp_json_editor: false,
@@ -942,6 +953,12 @@ impl eframe::App for OrbitApp {
             self.hooks = loaded.hooks;
             self.mcp_config = loaded.mcp_config;
             self.mcp_config_raw = loaded.mcp_config_raw;
+        }
+        if let Some(msg_opt) = self.update_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.update_rx = None;
+            if let Some(msg) = msg_opt {
+                self.toast_message = Some((msg, Instant::now() + Duration::from_secs(8)));
+            }
         }
         self.tick_scheduler();
 
