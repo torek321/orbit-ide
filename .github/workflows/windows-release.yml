@@ -1,0 +1,50 @@
+name: Build Windows Release
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release orbit-ide.exe
+        run: cargo build --release
+
+      - name: Prepare artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/orbit-ide.exe dist/orbit-ide.exe
+          $sha = "${{ github.sha }}"
+          Set-Content -Path dist/version.txt -Value $sha -NoNewline
+
+      - name: Publish rolling latest release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Orbit Latest (Windows)
+          body: |
+            Build automático generado desde `main` (`${{ github.sha }}`).
+            Descarga `orbit-ide.exe` o usa `Orbit.bat` para actualizar y abrir automáticamente.
+          draft: false
+          prerelease: false
+          make_latest: true
+          files: |
+            dist/orbit-ide.exe
+            dist/version.txt
+            Orbit.bat
+            launcher/Orbit-Launcher.ps1
