@@ -63,6 +63,8 @@ pub struct BackgroundEngine {
     started_at: Instant,
     video: Option<ActiveVideo>,
     active_preset: Option<(BackgroundKind, TextureHandle, f32)>,
+    last_kind: BackgroundKind,
+    pub interactive: space_bg::InteractiveState,
     pub avg_luminance: Option<f32>,
     pub load_error: Option<String>,
     pub is_animated_file: bool,
@@ -85,6 +87,8 @@ impl BackgroundEngine {
             started_at: Instant::now(),
             video: None,
             active_preset: None,
+            last_kind: BackgroundKind::None,
+            interactive: space_bg::InteractiveState::new(),
             avg_luminance: None,
             load_error: None,
             is_animated_file: false,
@@ -226,7 +230,14 @@ impl BackgroundEngine {
             if let Some(mut v) = self.video.take() {
                 v.stop();
             }
+            self.interactive.clear();
+            self.last_kind = BackgroundKind::None;
             return;
+        }
+
+        if self.last_kind != cfg.kind {
+            self.interactive.clear();
+            self.last_kind = cfg.kind;
         }
 
         self.ensure_loaded(ctx, cfg);
@@ -243,6 +254,31 @@ impl BackgroundEngine {
         } else {
             0.0
         };
+
+        // Passively inspect pointer position & primary clicks without consuming UI events
+        if cfg.animation_enabled {
+            let (hover_pos, clicked_pos) = ctx.input(|i| {
+                let hover = i.pointer.hover_pos();
+                let click = if i.pointer.primary_clicked() {
+                    i.pointer.interact_pos().or_else(|| i.pointer.latest_pos())
+                } else {
+                    None
+                };
+                (hover, click)
+            });
+            self.interactive.set_pointer(hover_pos, rect);
+            if let Some(pos) = clicked_pos {
+                if rect.contains(pos) {
+                    self.interactive.spawn_click(cfg.kind, pos, rect);
+                }
+            }
+            self.interactive.update();
+        } else {
+            self.interactive.clear();
+            self.interactive.set_pointer(None, rect);
+        }
+
+        let mouse_norm = self.interactive.mouse_norm;
 
         match cfg.kind {
             BackgroundKind::None => {}
@@ -285,9 +321,6 @@ impl BackgroundEngine {
                         let uv = compute_cover_uv(rect.size(), tex.size_vec2());
                         painter.image(tex.id(), rect, uv, Color32::WHITE);
                     }
-                    if cfg.animation_enabled {
-                        ctx.request_repaint_after(frame_interval);
-                    }
                 } else if !self.frames.is_empty() {
                     if self.frames.len() > 1 && cfg.animation_enabled {
                         let base_delay = self.frames[self.current_frame].delay;
@@ -299,18 +332,20 @@ impl BackgroundEngine {
                             self.current_frame = (self.current_frame + 1) % self.frames.len();
                             self.last_frame_swap = Instant::now();
                         }
-                        ctx.request_repaint_after(eff_delay);
                     }
                     let tex = &self.frames[self.current_frame].texture;
-                    let uv = compute_cover_uv(rect.size(), tex.size_vec2());
+                    let uv = compute_cover_uv_animated(
+                        rect.size(),
+                        tex.size_vec2(),
+                        t,
+                        mouse_norm,
+                        cfg.animation_enabled,
+                    );
                     painter.image(tex.id(), rect, uv, Color32::WHITE);
                 }
             }
             BackgroundKind::AnimatedGradient => {
                 paint_animated_gradient(&painter, rect, t);
-                if cfg.animation_enabled {
-                    ctx.request_repaint_after(Duration::from_millis(40));
-                }
             }
             preset_kind => {
                 self.ensure_preset_loaded(ctx, preset_kind);
@@ -320,39 +355,27 @@ impl BackgroundEngine {
                             rect.size(),
                             tex.size_vec2(),
                             t,
+                            mouse_norm,
                             cfg.animation_enabled,
                         );
                         painter.image(tex.id(), rect, uv, Color32::WHITE);
-                        if cfg.animation_enabled {
-                            match preset_kind {
-                                BackgroundKind::AnimatedMeteorShower => {
-                                    space_bg::paint_ambient_twinkles(&painter, rect, t, 55, 500);
-                                    space_bg::paint_shooting_stars(&painter, rect, t);
-                                }
-                                BackgroundKind::AnimatedBlackHole => {
-                                    space_bg::paint_ambient_twinkles(&painter, rect, t, 40, 100);
-                                }
-                                BackgroundKind::AnimatedNebula | BackgroundKind::AnimatedStarfield => {
-                                    space_bg::paint_ambient_twinkles(&painter, rect, t, 65, 300);
-                                }
-                                BackgroundKind::AnimatedSaturn | BackgroundKind::AnimatedSolarSystem => {
-                                    space_bg::paint_ambient_twinkles(&painter, rect, t, 36, 200);
-                                }
-                                BackgroundKind::AnimatedAurora => {
-                                    space_bg::paint_ambient_twinkles(&painter, rect, t, 30, 600);
-                                }
-                                _ => {}
-                            }
-                            ctx.request_repaint_after(Duration::from_millis(33));
-                        }
                     }
                 }
             }
         }
 
+        // Apply protective dim veil over base image so text stays high-contrast,
+        // while subtle live ambient animations & interactive click bursts glow behind glass cards.
         let alpha = (cfg.dim_opacity.clamp(0.0, 0.88) * 255.0).round() as u8;
         if alpha > 0 {
             painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(6, 9, 15, alpha));
+        }
+
+        if cfg.animation_enabled {
+            space_bg::paint_ambient_layer(&painter, cfg.kind, rect, t, mouse_norm);
+            self.interactive.paint_effects(&painter);
+            let interval_ms = if self.interactive.has_active_effects() { 16 } else { 33 };
+            ctx.request_repaint_after(Duration::from_millis(interval_ms));
         }
     }
 
@@ -739,21 +762,31 @@ fn compute_cover_uv(rect_size: Vec2, tex_size: Vec2) -> Rect {
     }
 }
 
-fn compute_cover_uv_animated(rect_size: Vec2, tex_size: Vec2, t: f32, animate: bool) -> Rect {
+fn compute_cover_uv_animated(
+    rect_size: Vec2,
+    tex_size: Vec2,
+    t: f32,
+    mouse_norm: Vec2,
+    animate: bool,
+) -> Rect {
     let base = compute_cover_uv(rect_size, tex_size);
     if !animate {
         return base;
     }
-    // Gentle Ken Burns breathing zoom (1.00..1.055) + slow drift safely inside the zoom margin.
-    let zoom = 1.028 + 0.025 * (t * 0.11).sin();
+    // Gentle Ken Burns breathing zoom (1.035..1.075) + slow drift + pointer parallax safely inside margin.
+    let zoom = 1.055 + 0.020 * (t * 0.14).sin();
     let base_w = base.width();
     let base_h = base.height();
     let w = base_w / zoom;
     let h = base_h / zoom;
     let margin_x = (base_w - w) * 0.5;
     let margin_y = (base_h - h) * 0.5;
-    let dx = margin_x * 0.65 * (t * 0.075).sin();
-    let dy = margin_y * 0.65 * (t * 0.058 + 1.1).cos();
+    let drift_x = margin_x * 0.35 * (t * 0.09).sin();
+    let drift_y = margin_y * 0.35 * (t * 0.07 + 1.1).cos();
+    let par_x = margin_x * 0.60 * mouse_norm.x.clamp(-1.0, 1.0);
+    let par_y = margin_y * 0.60 * mouse_norm.y.clamp(-1.0, 1.0);
+    let dx = (drift_x + par_x).clamp(-margin_x, margin_x);
+    let dy = (drift_y + par_y).clamp(-margin_y, margin_y);
     let cx = base.center().x + dx;
     let cy = base.center().y + dy;
     Rect::from_center_size(Pos2::new(cx, cy), Vec2::new(w, h))
@@ -898,7 +931,13 @@ mod tests {
             assert_eq!(rgba.height(), 810);
             let luma = sample_luminance(rgba.as_raw(), rgba.width() as usize, rgba.height() as usize);
             assert!((0.01..=0.55).contains(&luma), "{kind:?} luminance {luma}");
-            let uv = compute_cover_uv_animated(Vec2::new(1400.0, 900.0), Vec2::new(1440.0, 810.0), 4.2, true);
+            let uv = compute_cover_uv_animated(
+                Vec2::new(1400.0, 900.0),
+                Vec2::new(1440.0, 810.0),
+                4.2,
+                Vec2::new(0.8, -0.5),
+                true,
+            );
             assert!(uv.left() >= 0.0 && uv.right() <= 1.0 && uv.top() >= 0.0 && uv.bottom() <= 1.0);
         }
     }

@@ -759,7 +759,7 @@ fn render_appearance_section(app: &mut OrbitApp, ui: &mut egui::Ui, p: &Palette)
             ui,
             p,
             "Animaciones activas",
-            "Reproduce GIFs/MP4, movimiento sutil, destellos y meteoros sobre los fondos espaciales.",
+            "Activa movimiento continuo, paralaje con el mouse y efectos interactivos al hacer clic en cualquier fondo.",
             |ui| {
                 if toggle_switch(ui, &mut app.state.background.animation_enabled, p).changed() {
                     app.persist();

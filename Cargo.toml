@@ -1,6 +1,6 @@
 [package]
 name = "orbit-ide"
-version = "0.2.10"
+version = "0.2.11"
 edition = "2021"
 description = "Orbit IDE — Clean-room native Rust (eframe/egui) agentic desktop workspace inspired by Google Antigravity"
 license = "MIT"
