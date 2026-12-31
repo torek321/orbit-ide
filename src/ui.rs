@@ -1173,14 +1173,13 @@ impl OrbitApp {
                             ui.add_space(8.0);
                         }
 
-                        // Messages scroll area fills 100% of remaining vertical space
-                        let full_h = ui.available_height().max(80.0);
+                        // Messages scroll area fills remaining vertical space cleanly without jumping above viewport
                         egui::ScrollArea::vertical()
-                            .min_scrolled_height(full_h)
-                            .max_height(full_h)
+                            .id_salt("chat_messages_scroll")
                             .auto_shrink([false, false])
                             .stick_to_bottom(true)
                             .show(ui, |ui| {
+                                ui.add_space(4.0);
                                 for msg in &self.active_session().messages {
                                     match msg.role {
                                         Role::User => {
