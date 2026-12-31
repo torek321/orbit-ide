@@ -783,7 +783,7 @@ impl OrbitApp {
             }
 
             // Messages area
-            let input_height = 96.0;
+            let input_height = 132.0;
             let scroll_height = (ui.available_height() - input_height).max(80.0);
             egui::ScrollArea::vertical()
                 .max_height(scroll_height)
