@@ -927,18 +927,19 @@ impl OrbitApp {
         });
     }
 
-    fn render_center_panel(&mut self, ctx: &egui::Context) {
+    fn render_composer_panel(&mut self, ctx: &egui::Context) {
         let p = self.palette();
 
-        egui::CentralPanel::default()
+        egui::TopBottomPanel::bottom("composer_panel")
+            .resizable(false)
+            .show_separator_line(false)
             .frame(
                 egui::Frame::none()
                     .fill(p.bg_canvas)
-                    .inner_margin(egui::Margin::symmetric(18.0, 12.0)),
+                    .inner_margin(egui::Margin::symmetric(20.0, 12.0)),
             )
             .show(ctx, |ui| {
-                // Center clean column like Antigravity
-                let col_width = ui.available_width().min(860.0);
+                let col_width = ui.available_width().min(960.0);
                 let side_pad = ((ui.available_width() - col_width) * 0.5).max(0.0);
 
                 ui.horizontal(|ui| {
@@ -947,135 +948,6 @@ impl OrbitApp {
                     }
                     ui.vertical(|ui| {
                         ui.set_width(col_width);
-
-                        // Live checklist steps bar
-                        let steps = self.active_session().steps.clone();
-                        if !steps.is_empty() {
-                            egui::Frame::none()
-                                .fill(p.bg_surface)
-                                .stroke(Stroke::new(1.0_f32, p.border))
-                                .rounding(Rounding::same(10.0))
-                                .inner_margin(8.0)
-                                .show(ui, |ui| {
-                                    ui.horizontal_wrapped(|ui| {
-                                        for st in &steps {
-                                            let (icon, col) = match st.status {
-                                                StepStatus::Done => ("[ok]", p.green),
-                                                StepStatus::InProgress => ("[..]", p.amber),
-                                                StepStatus::Failed => ("[x]", p.red),
-                                                StepStatus::Pending => ("[ ]", p.text_muted),
-                                            };
-                                            ui.label(
-                                                RichText::new(format!("{icon} {}", st.title))
-                                                    .size(12.0)
-                                                    .color(col),
-                                            );
-                                        }
-                                    });
-                                });
-                            ui.add_space(8.0);
-                        }
-
-                        // Messages scroll area
-                        let approval_reserve = if self.pending_approval.is_some() {
-                            86.0
-                        } else {
-                            0.0
-                        };
-                        let bottom_composer_reserve = 128.0 + approval_reserve;
-                        let scroll_height =
-                            (ui.available_height() - bottom_composer_reserve).max(90.0);
-
-                        egui::ScrollArea::vertical()
-                            .max_height(scroll_height)
-                            .auto_shrink([false, false])
-                            .stick_to_bottom(true)
-                            .show(ui, |ui| {
-                                for msg in &self.active_session().messages {
-                                    match msg.role {
-                                        Role::User => {
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::TOP),
-                                                |ui| {
-                                                    egui::Frame::none()
-                                                        .fill(p.bg_user_msg)
-                                                        .stroke(Stroke::new(1.0_f32, p.border))
-                                                        .rounding(Rounding::same(12.0))
-                                                        .inner_margin(egui::Margin::symmetric(
-                                                            12.0, 8.0,
-                                                        ))
-                                                        .show(ui, |ui| {
-                                                            ui.set_max_width(col_width * 0.78);
-                                                            ui.label(
-                                                                RichText::new(&msg.content)
-                                                                    .size(13.5)
-                                                                    .color(p.text_primary),
-                                                            );
-                                                        });
-                                                },
-                                            );
-                                        }
-                                        Role::Tool => {
-                                            egui::Frame::none()
-                                                .fill(p.bg_surface)
-                                                .stroke(Stroke::new(1.0_f32, p.border))
-                                                .rounding(Rounding::same(8.0))
-                                                .inner_margin(egui::Margin::symmetric(10.0, 6.0))
-                                                .show(ui, |ui| {
-                                                    ui.set_width(ui.available_width());
-                                                    let tname = msg
-                                                        .tool_name
-                                                        .as_deref()
-                                                        .unwrap_or("Herramienta");
-                                                    ui.label(
-                                                        RichText::new(tname)
-                                                            .size(11.5)
-                                                            .strong()
-                                                            .color(p.green),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(&msg.content)
-                                                            .monospace()
-                                                            .size(11.5)
-                                                            .color(p.text_muted),
-                                                    );
-                                                });
-                                        }
-                                        Role::Assistant | Role::System => {
-                                            ui.vertical(|ui| {
-                                                ui.horizontal(|ui| {
-                                                    let r = paint_icon_box(ui, 13.0);
-                                                    ui.painter().circle_filled(
-                                                        r.center(),
-                                                        3.5,
-                                                        p.accent,
-                                                    );
-                                                    ui.label(
-                                                        RichText::new("Orbit")
-                                                            .strong()
-                                                            .size(12.0)
-                                                            .color(p.text_muted),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(
-                                                            msg.timestamp.format("%H:%M").to_string(),
-                                                        )
-                                                        .size(10.5)
-                                                        .color(p.text_muted),
-                                                    );
-                                                });
-                                                ui.add_space(3.0);
-                                                ui.label(
-                                                    RichText::new(&msg.content)
-                                                        .size(13.5)
-                                                        .color(p.text_primary),
-                                                );
-                                            });
-                                        }
-                                    }
-                                    ui.add_space(12.0);
-                                }
-                            });
 
                         // Inline approval request banner when permission mode requires asking
                         let mut approval_decision: Option<bool> = None;
@@ -1248,6 +1120,152 @@ impl OrbitApp {
                                 },
                             );
                         });
+                    });
+                });
+            });
+    }
+
+    fn render_center_panel(&mut self, ctx: &egui::Context) {
+        let p = self.palette();
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(p.bg_canvas)
+                    .inner_margin(egui::Margin::symmetric(20.0, 14.0)),
+            )
+            .show(ctx, |ui| {
+                let col_width = ui.available_width().min(960.0);
+                let side_pad = ((ui.available_width() - col_width) * 0.5).max(0.0);
+
+                ui.horizontal(|ui| {
+                    if side_pad > 0.0 {
+                        ui.add_space(side_pad);
+                    }
+                    ui.vertical(|ui| {
+                        ui.set_width(col_width);
+
+                        // Live checklist steps bar
+                        let steps = self.active_session().steps.clone();
+                        if !steps.is_empty() {
+                            egui::Frame::none()
+                                .fill(p.bg_surface)
+                                .stroke(Stroke::new(1.0_f32, p.border))
+                                .rounding(Rounding::same(10.0))
+                                .inner_margin(8.0)
+                                .show(ui, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        for st in &steps {
+                                            let (icon, col) = match st.status {
+                                                StepStatus::Done => ("[ok]", p.green),
+                                                StepStatus::InProgress => ("[..]", p.amber),
+                                                StepStatus::Failed => ("[x]", p.red),
+                                                StepStatus::Pending => ("[ ]", p.text_muted),
+                                            };
+                                            ui.label(
+                                                RichText::new(format!("{icon} {}", st.title))
+                                                    .size(12.0)
+                                                    .color(col),
+                                            );
+                                        }
+                                    });
+                                });
+                            ui.add_space(8.0);
+                        }
+
+                        // Messages scroll area fills 100% of remaining vertical space
+                        let full_h = ui.available_height().max(80.0);
+                        egui::ScrollArea::vertical()
+                            .min_scrolled_height(full_h)
+                            .max_height(full_h)
+                            .auto_shrink([false, false])
+                            .stick_to_bottom(true)
+                            .show(ui, |ui| {
+                                for msg in &self.active_session().messages {
+                                    match msg.role {
+                                        Role::User => {
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::TOP),
+                                                |ui| {
+                                                    egui::Frame::none()
+                                                        .fill(p.bg_user_msg)
+                                                        .stroke(Stroke::new(1.0_f32, p.border))
+                                                        .rounding(Rounding::same(12.0))
+                                                        .inner_margin(egui::Margin::symmetric(
+                                                            12.0, 8.0,
+                                                        ))
+                                                        .show(ui, |ui| {
+                                                            ui.set_max_width(col_width * 0.78);
+                                                            ui.label(
+                                                                RichText::new(&msg.content)
+                                                                    .size(13.5)
+                                                                    .color(p.text_primary),
+                                                            );
+                                                        });
+                                                },
+                                            );
+                                        }
+                                        Role::Tool => {
+                                            egui::Frame::none()
+                                                .fill(p.bg_surface)
+                                                .stroke(Stroke::new(1.0_f32, p.border))
+                                                .rounding(Rounding::same(8.0))
+                                                .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                                                .show(ui, |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    let tname = msg
+                                                        .tool_name
+                                                        .as_deref()
+                                                        .unwrap_or("Herramienta");
+                                                    ui.label(
+                                                        RichText::new(tname)
+                                                            .size(11.5)
+                                                            .strong()
+                                                            .color(p.green),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(&msg.content)
+                                                            .monospace()
+                                                            .size(11.5)
+                                                            .color(p.text_muted),
+                                                    );
+                                                });
+                                        }
+                                        Role::Assistant | Role::System => {
+                                            ui.vertical(|ui| {
+                                                ui.horizontal(|ui| {
+                                                    let r = paint_icon_box(ui, 13.0);
+                                                    ui.painter().circle_filled(
+                                                        r.center(),
+                                                        3.5,
+                                                        p.accent,
+                                                    );
+                                                    ui.label(
+                                                        RichText::new("Orbit")
+                                                            .strong()
+                                                            .size(12.0)
+                                                            .color(p.text_muted),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(
+                                                            msg.timestamp.format("%H:%M").to_string(),
+                                                        )
+                                                        .size(10.5)
+                                                        .color(p.text_muted),
+                                                    );
+                                                });
+                                                ui.add_space(3.0);
+                                                ui.label(
+                                                    RichText::new(&msg.content)
+                                                        .size(13.5)
+                                                        .color(p.text_primary),
+                                                );
+                                            });
+                                        }
+                                    }
+                                    ui.add_space(12.0);
+                                }
+                            });
                     });
                 });
             });
@@ -1998,6 +2016,7 @@ impl eframe::App for OrbitApp {
         self.render_top_bar(ctx);
         self.render_left_panel(ctx);
         self.render_right_panel(ctx);
+        self.render_composer_panel(ctx);
         self.render_center_panel(ctx);
         self.render_model_menu(ctx);
         self.render_permissions_menu(ctx);
