@@ -1,3 +1,5 @@
+use std::sync::mpsc::Sender;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -119,6 +121,106 @@ impl ThinkingLevel {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PermissionMode {
+    AskReview,
+    Default,
+    Turbo,
+}
+
+impl Default for PermissionMode {
+    fn default() -> Self {
+        PermissionMode::Default
+    }
+}
+
+impl PermissionMode {
+    pub fn label(&self) -> &'static str {
+        match self {
+            PermissionMode::AskReview => "Solicitar revisión",
+            PermissionMode::Default => "Predeterminado",
+            PermissionMode::Turbo => "Turbo",
+        }
+    }
+
+    pub fn short_label(&self) -> &'static str {
+        match self {
+            PermissionMode::AskReview => "Revisión",
+            PermissionMode::Default => "Preguntar",
+            PermissionMode::Turbo => "Turbo",
+        }
+    }
+
+    pub fn description(&self) -> &'static str {
+        match self {
+            PermissionMode::AskReview => "Todos los comandos requieren aprobación.",
+            PermissionMode::Default => "Preguntar antes de realizar operaciones sensibles.",
+            PermissionMode::Turbo => "Ejecutar todos los comandos sin restricciones.",
+        }
+    }
+
+    pub fn requires_approval(&self, tool_name: &str) -> bool {
+        match self {
+            PermissionMode::Turbo => false,
+            PermissionMode::AskReview => tool_name != "update_steps",
+            PermissionMode::Default => matches!(tool_name, "write_file" | "run_command"),
+        }
+    }
+
+    pub fn all() -> &'static [PermissionMode] {
+        &[
+            PermissionMode::AskReview,
+            PermissionMode::Default,
+            PermissionMode::Turbo,
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemeMode {
+    Dark,
+    Light,
+    System,
+    Classic,
+}
+
+impl Default for ThemeMode {
+    fn default() -> Self {
+        ThemeMode::Dark
+    }
+}
+
+impl ThemeMode {
+    pub fn label(&self) -> &'static str {
+        match self {
+            ThemeMode::Dark => "Oscuro",
+            ThemeMode::Light => "Claro",
+            ThemeMode::System => "Sistema",
+            ThemeMode::Classic => "Clásico",
+        }
+    }
+
+    pub fn all() -> &'static [ThemeMode] {
+        &[
+            ThemeMode::Dark,
+            ThemeMode::Light,
+            ThemeMode::System,
+            ThemeMode::Classic,
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UsageMetrics {
+    pub tokens_per_sec: f32,
+    pub cache_hit_pct: f32,
+    pub context_pct: f32,
+    pub prompt_tokens: u64,
+    pub cached_tokens: u64,
+    pub output_tokens: u64,
+    pub context_window: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct ModelOption {
     pub id: &'static str,
@@ -126,6 +228,7 @@ pub struct ModelOption {
     pub provider: ProviderKind,
     pub is_new: bool,
     pub default_thinking: ThinkingLevel,
+    pub context_window: u64,
 }
 
 pub fn catalog_models() -> &'static [ModelOption] {
@@ -136,6 +239,7 @@ pub fn catalog_models() -> &'static [ModelOption] {
             provider: ProviderKind::Gemini,
             is_new: true,
             default_thinking: ThinkingLevel::High,
+            context_window: 1_048_576,
         },
         ModelOption {
             id: "gemini-4-carbon",
@@ -143,6 +247,7 @@ pub fn catalog_models() -> &'static [ModelOption] {
             provider: ProviderKind::Gemini,
             is_new: true,
             default_thinking: ThinkingLevel::Medium,
+            context_window: 1_048_576,
         },
         ModelOption {
             id: "gemini-helium",
@@ -150,6 +255,7 @@ pub fn catalog_models() -> &'static [ModelOption] {
             provider: ProviderKind::Gemini,
             is_new: true,
             default_thinking: ThinkingLevel::Medium,
+            context_window: 1_048_576,
         },
         ModelOption {
             id: "gemini-4-hydrogen",
@@ -157,6 +263,7 @@ pub fn catalog_models() -> &'static [ModelOption] {
             provider: ProviderKind::Gemini,
             is_new: false,
             default_thinking: ThinkingLevel::High,
+            context_window: 1_048_576,
         },
         ModelOption {
             id: "gemini-3.5-flash-lite",
@@ -164,6 +271,7 @@ pub fn catalog_models() -> &'static [ModelOption] {
             provider: ProviderKind::Gemini,
             is_new: false,
             default_thinking: ThinkingLevel::Low,
+            context_window: 1_048_576,
         },
         ModelOption {
             id: "claude-opus-5-5",
@@ -171,6 +279,7 @@ pub fn catalog_models() -> &'static [ModelOption] {
             provider: ProviderKind::Anthropic,
             is_new: false,
             default_thinking: ThinkingLevel::Medium,
+            context_window: 200_000,
         },
         ModelOption {
             id: "claude-3-7-sonnet-latest",
@@ -178,6 +287,7 @@ pub fn catalog_models() -> &'static [ModelOption] {
             provider: ProviderKind::Anthropic,
             is_new: false,
             default_thinking: ThinkingLevel::Medium,
+            context_window: 200_000,
         },
         ModelOption {
             id: "gpt-4o",
@@ -185,8 +295,22 @@ pub fn catalog_models() -> &'static [ModelOption] {
             provider: ProviderKind::OpenAiCompatible,
             is_new: false,
             default_thinking: ThinkingLevel::Medium,
+            context_window: 128_000,
         },
     ]
+}
+
+pub fn model_context_window(model_id: &str) -> u64 {
+    if let Some(m) = catalog_models().iter().find(|m| m.id == model_id) {
+        return m.context_window;
+    }
+    if model_id.starts_with("gemini") {
+        1_048_576
+    } else if model_id.starts_with("claude") {
+        200_000
+    } else {
+        128_000
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -306,6 +430,8 @@ pub struct Session {
     pub tool_log: Vec<ToolRecord>,
     pub steps: Vec<StepItem>,
     pub artifacts: Vec<Artifact>,
+    #[serde(default)]
+    pub metrics: UsageMetrics,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -319,16 +445,12 @@ impl Session {
             workspace: workspace.into(),
             messages: vec![ChatMessage::new(
                 Role::Assistant,
-                "¡Bienvenido a **Orbit IDE** (réplica agéntica clean-room en Rust)! \n\n\
-                 Puedes:\n\
-                 • Chatear con un agente usando herramientas reales (leer/escribir archivos, buscar, ejecutar comandos).\n\
-                 • Activar cualquiera de tus skills `SKILL.md` desde la pestaña **Skills**.\n\
-                 • Explorar archivos, inspeccionar diffs y usar la terminal integrada.\n\
-                 • Configurar tu proveedor (OpenAI compatible, Anthropic, Gemini u Ollama local) en **Ajustes**.",
+                "Hola, soy Orbit. Puedo leer y editar tu proyecto, ejecutar comandos, usar tus skills SKILL.md y adaptar mi nivel de razonamiento.",
             )],
             tool_log: Vec::new(),
             steps: Vec::new(),
             artifacts: Vec::new(),
+            metrics: UsageMetrics::default(),
             created_at: now,
             updated_at: now,
         }
@@ -342,6 +464,12 @@ pub struct AppStateData {
     pub skill_roots: Vec<String>,
     pub sessions: Vec<Session>,
     pub active_session_id: String,
+    #[serde(default)]
+    pub theme: ThemeMode,
+    #[serde(default)]
+    pub permissions: PermissionMode,
+    #[serde(default)]
+    pub default_permissions: PermissionMode,
 }
 
 impl AppStateData {
@@ -357,16 +485,49 @@ impl AppStateData {
             ],
             sessions: vec![session],
             active_session_id: id,
+            theme: ThemeMode::Dark,
+            permissions: PermissionMode::Default,
+            default_permissions: PermissionMode::Default,
         }
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct ApprovalRequest {
+    pub tool_name: String,
+    pub arguments: String,
+    pub reply_tx: Sender<bool>,
 }
 
 #[derive(Debug, Clone)]
 pub enum AgentEvent {
     Status(String),
     StepUpdate(Vec<StepItem>),
+    MetricsUpdate(UsageMetrics),
+    ApprovalRequired(ApprovalRequest),
     ToolExecuted(ToolRecord),
     ArtifactCreated(Artifact),
     MessageAdded(ChatMessage),
     Finished(Result<(), String>),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permission_mode_enforces_rules() {
+        assert!(!PermissionMode::Turbo.requires_approval("run_command"));
+        assert!(!PermissionMode::Turbo.requires_approval("write_file"));
+
+        assert!(PermissionMode::Default.requires_approval("run_command"));
+        assert!(PermissionMode::Default.requires_approval("write_file"));
+        assert!(!PermissionMode::Default.requires_approval("read_file"));
+        assert!(!PermissionMode::Default.requires_approval("list_dir"));
+
+        assert!(PermissionMode::AskReview.requires_approval("read_file"));
+        assert!(PermissionMode::AskReview.requires_approval("run_command"));
+        assert!(!PermissionMode::AskReview.requires_approval("update_steps"));
+    }
+}
+

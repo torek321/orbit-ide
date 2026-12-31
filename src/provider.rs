@@ -1,14 +1,18 @@
-use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::sync::mpsc::{self, Sender};
+use std::time::{Duration, Instant};
 
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
 
 use crate::tools::{anthropic_tool_schemas, execute_tool, gemini_tool_schemas, openai_tool_schemas};
-use crate::types::{AgentEvent, ChatMessage, ProviderConfig, ProviderKind, Role};
+use crate::types::{
+    model_context_window, AgentEvent, ApprovalRequest, ChatMessage, PermissionMode,
+    ProviderConfig, ProviderKind, Role, UsageMetrics,
+};
 
 pub fn run_agent_turn(
     config: ProviderConfig,
+    permissions: PermissionMode,
     workspace: String,
     system_prompt: String,
     history: Vec<ChatMessage>,
@@ -16,7 +20,7 @@ pub fn run_agent_turn(
     tx: Sender<AgentEvent>,
 ) {
     // Built-in local slash commands work even without an API key
-    if let Some(result) = try_local_slash_command(&workspace, &user_input, &tx) {
+    if let Some(result) = try_local_slash_command(permissions, &workspace, &user_input, &tx) {
         let _ = tx.send(AgentEvent::Finished(result));
         return;
     }
@@ -27,10 +31,10 @@ pub fn run_agent_turn(
              Puedes:\n\
              1. Abrir **Ajustes** y pegar tu API key (o cambiar a **Ollama Local**).\n\
              2. O probar ya mismo las herramientas locales con comandos rápidos:\n\
-             • `/ls .`\n\
-             • `/read Cargo.toml`\n\
-             • `/search fn main`\n\
-             • `/run cargo --version`",
+             - `/ls .`\n\
+             - `/read Cargo.toml`\n\
+             - `/search fn main`\n\
+             - `/run cargo --version`",
             config.kind.label()
         );
         let _ = tx.send(AgentEvent::MessageAdded(ChatMessage::new(Role::Assistant, msg)));
@@ -50,21 +54,81 @@ pub fn run_agent_turn(
     };
 
     let res = match config.kind {
-        ProviderKind::OpenAiCompatible | ProviderKind::Ollama => {
-            run_openai_loop(&client, &config, &workspace, &system_prompt, &history, &user_input, &tx)
-        }
-        ProviderKind::Anthropic => {
-            run_anthropic_loop(&client, &config, &workspace, &system_prompt, &history, &user_input, &tx)
-        }
-        ProviderKind::Gemini => {
-            run_gemini_loop(&client, &config, &workspace, &system_prompt, &history, &user_input, &tx)
-        }
+        ProviderKind::OpenAiCompatible | ProviderKind::Ollama => run_openai_loop(
+            &client,
+            &config,
+            permissions,
+            &workspace,
+            &system_prompt,
+            &history,
+            &user_input,
+            &tx,
+        ),
+        ProviderKind::Anthropic => run_anthropic_loop(
+            &client,
+            &config,
+            permissions,
+            &workspace,
+            &system_prompt,
+            &history,
+            &user_input,
+            &tx,
+        ),
+        ProviderKind::Gemini => run_gemini_loop(
+            &client,
+            &config,
+            permissions,
+            &workspace,
+            &system_prompt,
+            &history,
+            &user_input,
+            &tx,
+        ),
     };
 
     let _ = tx.send(AgentEvent::Finished(res));
 }
 
+fn run_tool_with_permission(
+    permissions: PermissionMode,
+    workspace: &str,
+    tool_name: &str,
+    args: &Value,
+    tx: &Sender<AgentEvent>,
+) -> String {
+    if permissions.requires_approval(tool_name) {
+        let args_pretty =
+            serde_json::to_string_pretty(args).unwrap_or_else(|_| args.to_string());
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let _ = tx.send(AgentEvent::Status(format!(
+            "Esperando aprobación para {tool_name}..."
+        )));
+        let _ = tx.send(AgentEvent::ApprovalRequired(ApprovalRequest {
+            tool_name: tool_name.to_string(),
+            arguments: args_pretty,
+            reply_tx,
+        }));
+        let approved = reply_rx.recv().unwrap_or(false);
+        if !approved {
+            return format!("Permiso denegado por el usuario para ejecutar '{tool_name}'.");
+        }
+    }
+
+    let _ = tx.send(AgentEvent::Status(format!("Ejecutando {tool_name}...")));
+    let exec = execute_tool(workspace, tool_name, args);
+    let out = exec.record.output.clone();
+    let _ = tx.send(AgentEvent::ToolExecuted(exec.record));
+    if let Some(art) = exec.artifact {
+        let _ = tx.send(AgentEvent::ArtifactCreated(art));
+    }
+    if let Some(steps) = exec.steps {
+        let _ = tx.send(AgentEvent::StepUpdate(steps));
+    }
+    out
+}
+
 fn try_local_slash_command(
+    permissions: PermissionMode,
     workspace: &str,
     input: &str,
     tx: &Sender<AgentEvent>,
@@ -83,23 +147,48 @@ fn try_local_slash_command(
         return None;
     };
 
-    let _ = tx.send(AgentEvent::Status(format!("Ejecutando herramienta {tool}...")));
-    let out = execute_tool(workspace, tool, &args);
-    let summary = format!("```text\n{}\n```", out.record.output);
-    let _ = tx.send(AgentEvent::ToolExecuted(out.record));
-    if let Some(art) = out.artifact {
-        let _ = tx.send(AgentEvent::ArtifactCreated(art));
-    }
-    if let Some(steps) = out.steps {
-        let _ = tx.send(AgentEvent::StepUpdate(steps));
-    }
+    let output = run_tool_with_permission(permissions, workspace, tool, &args, tx);
+    let summary = format!("```text\n{output}\n```");
     let _ = tx.send(AgentEvent::MessageAdded(ChatMessage::tool(tool, summary)));
     Some(Ok(()))
+}
+
+fn compute_metrics(
+    model: &str,
+    elapsed_secs: f32,
+    prompt_tokens: u64,
+    cached_tokens: u64,
+    output_tokens: u64,
+) -> UsageMetrics {
+    let window = model_context_window(model).max(1);
+    let total_tokens = prompt_tokens + output_tokens;
+    let tps = if elapsed_secs > 0.01 && output_tokens > 0 {
+        output_tokens as f32 / elapsed_secs
+    } else {
+        0.0
+    };
+    let cache_pct = if prompt_tokens > 0 {
+        ((cached_tokens as f32 / prompt_tokens as f32) * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let ctx_pct = ((total_tokens as f32 / window as f32) * 100.0).clamp(0.0, 100.0);
+
+    UsageMetrics {
+        tokens_per_sec: tps,
+        cache_hit_pct: cache_pct,
+        context_pct: ctx_pct,
+        prompt_tokens,
+        cached_tokens,
+        output_tokens,
+        context_window: window,
+    }
 }
 
 fn run_openai_loop(
     client: &Client,
     config: &ProviderConfig,
+    permissions: PermissionMode,
     workspace: &str,
     system_prompt: &str,
     history: &[ChatMessage],
@@ -140,29 +229,57 @@ fn run_openai_loop(
             req = req.bearer_auth(config.api_key.trim());
         }
 
+        let start = Instant::now();
         let resp = req.send().map_err(|e| format!("Network error: {e}"))?;
         let status = resp.status();
         let val: Value = resp
             .json()
             .map_err(|e| format!("Invalid JSON response ({status}): {e}"))?;
+        let elapsed = start.elapsed().as_secs_f32();
 
         if !status.is_success() {
             return Err(format!("API error ({status}): {val}"));
         }
+
+        let prompt_toks = val.pointer("/usage/prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+        let cached_toks = val
+            .pointer("/usage/prompt_tokens_details/cached_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let out_toks = val
+            .pointer("/usage/completion_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
 
         let msg = val
             .pointer("/choices/0/message")
             .ok_or_else(|| format!("Unexpected response shape: {val}"))?
             .clone();
 
+        let mut text_chars = 0usize;
         if let Some(content) = msg.get("content").and_then(|c| c.as_str()) {
             if !content.trim().is_empty() {
+                text_chars = content.len();
                 let _ = tx.send(AgentEvent::MessageAdded(ChatMessage::new(
                     Role::Assistant,
                     content,
                 )));
             }
         }
+
+        let effective_out = if out_toks > 0 { out_toks } else { (text_chars / 4) as u64 };
+        let effective_prompt = if prompt_toks > 0 {
+            prompt_toks
+        } else {
+            ((system_prompt.len() + user_input.len()) / 4) as u64
+        };
+        let _ = tx.send(AgentEvent::MetricsUpdate(compute_metrics(
+            &config.model,
+            elapsed,
+            effective_prompt,
+            cached_toks,
+            effective_out,
+        )));
 
         let tool_calls = msg
             .get("tool_calls")
@@ -188,17 +305,7 @@ fn run_openai_loop(
                 .unwrap_or("{}");
             let args_val: Value = serde_json::from_str(args_raw).unwrap_or_else(|_| json!({}));
 
-            let _ = tx.send(AgentEvent::Status(format!("Ejecutando {fn_name}...")));
-            let exec = execute_tool(workspace, fn_name, &args_val);
-            let tool_out = exec.record.output.clone();
-
-            let _ = tx.send(AgentEvent::ToolExecuted(exec.record));
-            if let Some(art) = exec.artifact {
-                let _ = tx.send(AgentEvent::ArtifactCreated(art));
-            }
-            if let Some(steps) = exec.steps {
-                let _ = tx.send(AgentEvent::StepUpdate(steps));
-            }
+            let tool_out = run_tool_with_permission(permissions, workspace, fn_name, &args_val, tx);
 
             messages.push(json!({
                 "role": "tool",
@@ -214,6 +321,7 @@ fn run_openai_loop(
 fn run_anthropic_loop(
     client: &Client,
     config: &ProviderConfig,
+    permissions: PermissionMode,
     workspace: &str,
     system_prompt: &str,
     history: &[ChatMessage],
@@ -249,6 +357,7 @@ fn run_anthropic_loop(
             "tools": tools
         });
 
+        let start = Instant::now();
         let resp = client
             .post(&url)
             .header("x-api-key", config.api_key.trim())
@@ -261,10 +370,25 @@ fn run_anthropic_loop(
         let val: Value = resp
             .json()
             .map_err(|e| format!("Invalid JSON response ({status}): {e}"))?;
+        let elapsed = start.elapsed().as_secs_f32();
 
         if !status.is_success() {
             return Err(format!("Anthropic API error ({status}): {val}"));
         }
+
+        let prompt_toks = val.pointer("/usage/input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+        let cached_toks = val
+            .pointer("/usage/cache_read_input_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let out_toks = val.pointer("/usage/output_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+        let _ = tx.send(AgentEvent::MetricsUpdate(compute_metrics(
+            &config.model,
+            elapsed,
+            prompt_toks,
+            cached_toks,
+            out_toks,
+        )));
 
         let content_blocks = val
             .get("content")
@@ -290,17 +414,8 @@ fn run_anthropic_loop(
                     let name = block.get("name").and_then(|v| v.as_str()).unwrap_or("");
                     let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
 
-                    let _ = tx.send(AgentEvent::Status(format!("Ejecutando {name}...")));
-                    let exec = execute_tool(workspace, name, &input);
-                    let tool_out = exec.record.output.clone();
-
-                    let _ = tx.send(AgentEvent::ToolExecuted(exec.record));
-                    if let Some(art) = exec.artifact {
-                        let _ = tx.send(AgentEvent::ArtifactCreated(art));
-                    }
-                    if let Some(steps) = exec.steps {
-                        let _ = tx.send(AgentEvent::StepUpdate(steps));
-                    }
+                    let tool_out =
+                        run_tool_with_permission(permissions, workspace, name, &input, tx);
 
                     tool_results.push(json!({
                         "type": "tool_result",
@@ -325,6 +440,7 @@ fn run_anthropic_loop(
 fn run_gemini_loop(
     client: &Client,
     config: &ProviderConfig,
+    permissions: PermissionMode,
     workspace: &str,
     system_prompt: &str,
     history: &[ChatMessage],
@@ -388,6 +504,7 @@ fn run_gemini_loop(
             "generationConfig": generation_config
         });
 
+        let start = Instant::now();
         let resp = client
             .post(&url)
             .json(&body)
@@ -398,10 +515,29 @@ fn run_gemini_loop(
         let val: Value = resp
             .json()
             .map_err(|e| format!("Invalid JSON response ({status}): {e}"))?;
+        let elapsed = start.elapsed().as_secs_f32();
 
         if !status.is_success() {
             return Err(format!("Gemini API error ({status}): {val}"));
         }
+
+        let prompt_toks = val
+            .pointer("/usageMetadata/promptTokenCount")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let cached_toks = val
+            .pointer("/usageMetadata/cachedContentTokenCount")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let candidates_toks = val
+            .pointer("/usageMetadata/candidatesTokenCount")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let thoughts_toks = val
+            .pointer("/usageMetadata/thoughtsTokenCount")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let total_out_toks = candidates_toks + thoughts_toks;
 
         let parts = val
             .pointer("/candidates/0/content/parts")
@@ -409,10 +545,12 @@ fn run_gemini_loop(
             .cloned()
             .unwrap_or_default();
 
+        let mut text_chars = 0usize;
         let mut fn_responses = Vec::new();
         for part in &parts {
             if let Some(txt) = part.get("text").and_then(|t| t.as_str()) {
                 if !txt.trim().is_empty() {
+                    text_chars += txt.len();
                     let _ = tx.send(AgentEvent::MessageAdded(ChatMessage::new(
                         Role::Assistant,
                         txt,
@@ -423,17 +561,8 @@ fn run_gemini_loop(
                 let name = fc.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
 
-                let _ = tx.send(AgentEvent::Status(format!("Ejecutando {name}...")));
-                let exec = execute_tool(workspace, name, &args);
-                let tool_out = exec.record.output.clone();
-
-                let _ = tx.send(AgentEvent::ToolExecuted(exec.record));
-                if let Some(art) = exec.artifact {
-                    let _ = tx.send(AgentEvent::ArtifactCreated(art));
-                }
-                if let Some(steps) = exec.steps {
-                    let _ = tx.send(AgentEvent::StepUpdate(steps));
-                }
+                let tool_out =
+                    run_tool_with_permission(permissions, workspace, name, &args, tx);
 
                 fn_responses.push(json!({
                     "functionResponse": {
@@ -443,6 +572,19 @@ fn run_gemini_loop(
                 }));
             }
         }
+
+        let effective_out = if total_out_toks > 0 {
+            total_out_toks
+        } else {
+            (text_chars / 4) as u64
+        };
+        let _ = tx.send(AgentEvent::MetricsUpdate(compute_metrics(
+            &config.model,
+            elapsed,
+            prompt_toks,
+            cached_toks,
+            effective_out,
+        )));
 
         contents.push(json!({ "role": "model", "parts": parts }));
         if fn_responses.is_empty() {
@@ -527,4 +669,3 @@ pub fn fetch_available_models(config: &ProviderConfig) -> Result<Vec<String>, St
             .collect()),
     }
 }
-

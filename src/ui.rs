@@ -7,13 +7,17 @@ use chrono::Utc;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Rounding, Sense, Stroke, Vec2};
 use uuid::Uuid;
 
+use crate::icons::{
+    draw_bolt_icon, draw_check_icon, draw_chevron_down, draw_claude_starburst, draw_context_ring,
+    draw_gemini_sparkle, draw_model_ring, draw_shield_icon, paint_icon_box,
+};
 use crate::provider::{fetch_available_models, run_agent_turn};
 use crate::skills::{build_active_skills_prompt, load_skills};
 use crate::store::{load_state, save_state};
 use crate::tools::{run_shell_command, unified_diff};
 use crate::types::{
-    catalog_models, AgentEvent, AppStateData, Artifact, ChatMessage, ProviderKind, Role, Session,
-    SkillInfo, StepStatus, ThinkingLevel,
+    catalog_models, AgentEvent, AppStateData, ApprovalRequest, Artifact, ChatMessage,
+    PermissionMode, ProviderKind, Role, Session, SkillInfo, StepStatus, ThemeMode, ThinkingLevel,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,15 +34,37 @@ enum RightTab {
     Tools,
 }
 
+#[derive(Clone, Copy)]
+struct Palette {
+    is_light: bool,
+    bg_canvas: Color32,
+    bg_sidebar: Color32,
+    bg_surface: Color32,
+    bg_elevated: Color32,
+    bg_user_msg: Color32,
+    border: Color32,
+    border_active: Color32,
+    text_primary: Color32,
+    text_muted: Color32,
+    accent: Color32,
+    green: Color32,
+    green_bg: Color32,
+    green_border: Color32,
+    red: Color32,
+    amber: Color32,
+}
+
 pub struct OrbitApp {
     state: AppStateData,
     skills: Vec<SkillInfo>,
     left_tab: LeftTab,
     right_tab: RightTab,
+    show_aux_panel: bool,
     show_settings: bool,
     status_text: String,
     is_busy: bool,
     event_rx: Option<Receiver<AgentEvent>>,
+    pending_approval: Option<ApprovalRequest>,
 
     // Chat input
     prompt_input: String,
@@ -59,18 +85,19 @@ pub struct OrbitApp {
     skill_filter: String,
     preview_skill_idx: Option<usize>,
 
-    // Inline model selector popover & live model list
+    // Popovers below main bar
     show_model_menu: bool,
+    show_permissions_menu: bool,
     show_usage_window: bool,
     fetched_models: Vec<String>,
     model_fetch_status: Option<String>,
     model_fetch_rx: Option<Receiver<Result<Vec<String>, String>>>,
+    system_prefers_light: bool,
+    applied_theme: Option<ThemeMode>,
 }
 
 impl OrbitApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        apply_dark_theme(&cc.egui_ctx);
-
         let default_ws = std::env::current_dir()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|_| "/home/antigravity".to_string());
@@ -79,16 +106,19 @@ impl OrbitApp {
         let skills = load_skills(&state.skill_roots);
         let current_dir = PathBuf::from(&state.workspace);
         let dir_entries = read_dir_entries(&current_dir);
+        let system_prefers_light = detect_system_light_theme(&cc.egui_ctx);
 
-        Self {
+        let mut app = Self {
             state,
             skills,
-            left_tab: LeftTab::Files,
+            left_tab: LeftTab::Sessions,
             right_tab: RightTab::Editor,
+            show_aux_panel: false,
             show_settings: false,
             status_text: "Listo".to_string(),
             is_busy: false,
             event_rx: None,
+            pending_approval: None,
             prompt_input: String::new(),
             current_dir,
             dir_entries,
@@ -101,11 +131,114 @@ impl OrbitApp {
             skill_filter: String::new(),
             preview_skill_idx: None,
             show_model_menu: false,
+            show_permissions_menu: false,
             show_usage_window: false,
             fetched_models: Vec::new(),
             model_fetch_status: None,
             model_fetch_rx: None,
+            system_prefers_light,
+            applied_theme: None,
+        };
+        app.ensure_theme(&cc.egui_ctx);
+        app
+    }
+
+    fn palette(&self) -> Palette {
+        let effective = match self.state.theme {
+            ThemeMode::System => {
+                if self.system_prefers_light {
+                    ThemeMode::Light
+                } else {
+                    ThemeMode::Dark
+                }
+            }
+            other => other,
+        };
+
+        match effective {
+            ThemeMode::Light => Palette {
+                is_light: true,
+                bg_canvas: Color32::from_rgb(248, 249, 252),
+                bg_sidebar: Color32::from_rgb(240, 242, 247),
+                bg_surface: Color32::from_rgb(255, 255, 255),
+                bg_elevated: Color32::from_rgb(244, 246, 250),
+                bg_user_msg: Color32::from_rgb(228, 237, 250),
+                border: Color32::from_rgb(214, 219, 230),
+                border_active: Color32::from_rgb(56, 130, 210),
+                text_primary: Color32::from_rgb(24, 28, 36),
+                text_muted: Color32::from_rgb(104, 112, 128),
+                accent: Color32::from_rgb(38, 125, 215),
+                green: Color32::from_rgb(22, 148, 80),
+                green_bg: Color32::from_rgb(226, 246, 235),
+                green_border: Color32::from_rgb(52, 168, 102),
+                red: Color32::from_rgb(205, 58, 58),
+                amber: Color32::from_rgb(195, 130, 22),
+            },
+            ThemeMode::Classic => Palette {
+                is_light: false,
+                bg_canvas: Color32::from_rgb(17, 20, 26),
+                bg_sidebar: Color32::from_rgb(14, 17, 22),
+                bg_surface: Color32::from_rgb(22, 26, 34),
+                bg_elevated: Color32::from_rgb(28, 33, 44),
+                bg_user_msg: Color32::from_rgb(31, 48, 69),
+                border: Color32::from_rgb(48, 56, 72),
+                border_active: Color32::from_rgb(80, 145, 215),
+                text_primary: Color32::from_gray(232),
+                text_muted: Color32::from_gray(145),
+                accent: Color32::from_rgb(96, 200, 255),
+                green: Color32::from_rgb(85, 212, 135),
+                green_bg: Color32::from_rgb(18, 48, 34),
+                green_border: Color32::from_rgb(54, 156, 94),
+                red: Color32::from_rgb(235, 105, 95),
+                amber: Color32::from_rgb(245, 195, 90),
+            },
+            ThemeMode::Dark | ThemeMode::System => Palette {
+                is_light: false,
+                bg_canvas: Color32::from_rgb(13, 15, 20),
+                bg_sidebar: Color32::from_rgb(11, 13, 17),
+                bg_surface: Color32::from_rgb(19, 22, 28),
+                bg_elevated: Color32::from_rgb(25, 29, 37),
+                bg_user_msg: Color32::from_rgb(28, 34, 46),
+                border: Color32::from_rgb(40, 46, 58),
+                border_active: Color32::from_rgb(76, 155, 225),
+                text_primary: Color32::from_rgb(232, 236, 242),
+                text_muted: Color32::from_rgb(138, 146, 162),
+                accent: Color32::from_rgb(76, 198, 224),
+                green: Color32::from_rgb(72, 208, 128),
+                green_bg: Color32::from_rgb(15, 44, 30),
+                green_border: Color32::from_rgb(48, 150, 90),
+                red: Color32::from_rgb(228, 98, 86),
+                amber: Color32::from_rgb(242, 190, 86),
+            },
         }
+    }
+
+    fn ensure_theme(&mut self, ctx: &egui::Context) {
+        if self.applied_theme == Some(self.state.theme) {
+            return;
+        }
+        self.applied_theme = Some(self.state.theme);
+        if self.state.theme == ThemeMode::System {
+            self.system_prefers_light = detect_system_light_theme(ctx);
+        }
+        let p = self.palette();
+        let mut visuals = if p.is_light {
+            egui::Visuals::light()
+        } else {
+            egui::Visuals::dark()
+        };
+        visuals.panel_fill = p.bg_canvas;
+        visuals.window_fill = p.bg_surface;
+        visuals.extreme_bg_color = p.bg_sidebar;
+        visuals.widgets.inactive.bg_fill = p.bg_elevated;
+        visuals.widgets.hovered.bg_fill = if p.is_light {
+            Color32::from_rgb(230, 234, 242)
+        } else {
+            Color32::from_rgb(36, 42, 54)
+        };
+        visuals.widgets.noninteractive.fg_stroke.color = p.text_primary;
+        visuals.selection.bg_fill = Color32::from_rgb(38, 110, 175);
+        ctx.set_visuals(visuals);
     }
 
     fn active_session_mut(&mut self) -> &mut Session {
@@ -150,6 +283,7 @@ impl OrbitApp {
             self.open_file_path = Some(path);
             self.selected_artifact_idx = None;
             self.right_tab = RightTab::Editor;
+            self.show_aux_panel = true;
         }
     }
 
@@ -166,7 +300,10 @@ impl OrbitApp {
         self.editor_original = self.editor_buffer.clone();
         let art = Artifact {
             id: Uuid::new_v4().to_string(),
-            title: format!("Guardado: {}", path.file_name().unwrap_or_default().to_string_lossy()),
+            title: format!(
+                "Guardado: {}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ),
             path: Some(label),
             content: self.editor_buffer.clone(),
             diff: Some(diff),
@@ -185,7 +322,7 @@ impl OrbitApp {
         }
         self.prompt_input.clear();
 
-        let (history, is_first_user) = {
+        let history = {
             let s = self.active_session_mut();
             let first = !s.messages.iter().any(|m| m.role == Role::User);
             s.messages.push(ChatMessage::new(Role::User, &input));
@@ -194,11 +331,11 @@ impl OrbitApp {
                 s.title = short;
             }
             s.updated_at = Utc::now();
-            (s.messages.clone(), first)
+            s.messages.clone()
         };
-        let _ = is_first_user;
 
         let config = self.state.provider.clone();
+        let permissions = self.state.permissions;
         let workspace = self.state.workspace.clone();
         let skills_prompt = build_active_skills_prompt(&self.skills);
         let system_prompt = format!(
@@ -213,7 +350,15 @@ impl OrbitApp {
         self.status_text = "Pensando...".to_string();
 
         thread::spawn(move || {
-            run_agent_turn(config, workspace, system_prompt, history, input, tx);
+            run_agent_turn(
+                config,
+                permissions,
+                workspace,
+                system_prompt,
+                history,
+                input,
+                tx,
+            );
         });
         self.persist();
     }
@@ -232,6 +377,12 @@ impl OrbitApp {
                 AgentEvent::StepUpdate(steps) => {
                     self.active_session_mut().steps = steps;
                 }
+                AgentEvent::MetricsUpdate(m) => {
+                    self.active_session_mut().metrics = m;
+                }
+                AgentEvent::ApprovalRequired(req) => {
+                    self.pending_approval = Some(req);
+                }
                 AgentEvent::ToolExecuted(rec) => {
                     self.active_session_mut().tool_log.push(rec);
                 }
@@ -239,7 +390,6 @@ impl OrbitApp {
                     let s = self.active_session_mut();
                     s.artifacts.push(art);
                     self.selected_artifact_idx = Some(s.artifacts.len() - 1);
-                    self.right_tab = RightTab::Editor;
                     self.refresh_dir();
                 }
                 AgentEvent::MessageAdded(msg) => {
@@ -249,6 +399,7 @@ impl OrbitApp {
                 }
                 AgentEvent::Finished(res) => {
                     finished = true;
+                    self.pending_approval = None;
                     match res {
                         Ok(()) => self.status_text = "Listo".to_string(),
                         Err(e) => {
@@ -293,7 +444,7 @@ impl OrbitApp {
                 Ok(models) => {
                     let count = models.len();
                     self.fetched_models = models;
-                    self.model_fetch_status = Some(format!("{count} detectados"));
+                    self.model_fetch_status = Some(format!("{count} modelos"));
                 }
                 Err(e) => {
                     self.model_fetch_status = Some(e);
@@ -313,20 +464,51 @@ impl OrbitApp {
         }
     }
 
+    fn paint_provider_icon(&self, ui: &mut egui::Ui, provider: ProviderKind, size: f32) {
+        let rect = paint_icon_box(ui, size);
+        let painter = ui.painter();
+        let p = self.palette();
+        match provider {
+            ProviderKind::Gemini => draw_gemini_sparkle(painter, rect, p.accent),
+            ProviderKind::Anthropic => {
+                draw_claude_starburst(painter, rect, Color32::from_rgb(232, 138, 102))
+            }
+            ProviderKind::OpenAiCompatible | ProviderKind::Ollama => {
+                draw_model_ring(painter, rect, Color32::from_rgb(168, 185, 220))
+            }
+        }
+    }
+
     fn render_top_bar(&mut self, ctx: &egui::Context) {
+        let p = self.palette();
         egui::TopBottomPanel::top("top_bar")
-            .exact_height(46.0)
+            .exact_height(44.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(p.bg_sidebar)
+                    .stroke(Stroke::new(1.0_f32, p.border))
+                    .inner_margin(egui::Margin::symmetric(12.0, 6.0)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
+                    // Clean Orbit brand mark + single word "Orbit"
+                    let logo_rect = paint_icon_box(ui, 16.0);
+                    ui.painter().circle_stroke(
+                        logo_rect.center(),
+                        6.0,
+                        Stroke::new(1.8_f32, p.accent),
+                    );
+                    ui.painter()
+                        .circle_filled(logo_rect.center(), 2.2, p.accent);
                     ui.label(
-                        RichText::new("◉ ORBIT IDE")
+                        RichText::new("Orbit")
                             .strong()
-                            .size(16.0)
-                            .color(Color32::from_rgb(96, 200, 255)),
+                            .size(15.5)
+                            .color(p.text_primary),
                     );
                     ui.separator();
 
-                    ui.label(RichText::new("Workspace:").color(Color32::from_gray(160)));
+                    ui.label(RichText::new("Workspace").size(12.0).color(p.text_muted));
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.state.workspace)
                             .desired_width(240.0),
@@ -336,59 +518,40 @@ impl OrbitApp {
                         self.refresh_dir();
                         self.persist();
                     }
-                    if ui.button("↻").on_hover_text("Recargar archivos y skills").clicked() {
+                    if ui
+                        .small_button("Recargar")
+                        .on_hover_text("Recargar archivos y skills")
+                        .clicked()
+                    {
                         self.current_dir = PathBuf::from(&self.state.workspace);
                         self.refresh_dir();
                         self.refresh_skills();
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("+ Nueva sesión").clicked() {
+                        if ui.button("+ Nueva").clicked() {
                             let s = Session::new(&self.state.workspace);
                             self.state.active_session_id = s.id.clone();
                             self.state.sessions.insert(0, s);
                             self.selected_artifact_idx = None;
                             self.persist();
                         }
-                        if ui.button("⚙ Ajustes").clicked() {
+                        if ui.button("Ajustes").clicked() {
                             self.show_settings = !self.show_settings;
                         }
-                        let model_pill = format!(
-                            "✦ {} · {} ▾",
-                            self.current_model_display_name(),
-                            self.state.provider.thinking_level.label()
-                        );
-                        let pill_btn = egui::Button::new(
-                            RichText::new(model_pill)
-                                .size(12.0)
-                                .color(Color32::from_rgb(130, 225, 175)),
-                        )
-                        .fill(if self.show_model_menu {
-                            Color32::from_rgb(24, 58, 42)
+                        let panel_label = if self.show_aux_panel {
+                            "Ocultar panel"
                         } else {
-                            Color32::from_rgb(26, 31, 40)
-                        })
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            if self.show_model_menu {
-                                Color32::from_rgb(56, 155, 98)
-                            } else {
-                                Color32::from_rgb(52, 60, 74)
-                            },
-                        ))
-                        .rounding(Rounding::same(6.0));
-                        if ui
-                            .add(pill_btn)
-                            .on_hover_text("Cambiar modelo y nivel de razonamiento")
-                            .clicked()
-                        {
-                            self.show_model_menu = !self.show_model_menu;
+                            "Panel"
+                        };
+                        if ui.selectable_label(self.show_aux_panel, panel_label).clicked() {
+                            self.show_aux_panel = !self.show_aux_panel;
                         }
                         ui.separator();
                         let status_color = if self.is_busy {
-                            Color32::from_rgb(255, 205, 95)
+                            p.amber
                         } else {
-                            Color32::from_rgb(130, 145, 165)
+                            p.text_muted
                         };
                         ui.label(RichText::new(&self.status_text).size(12.0).color(status_color));
                     });
@@ -397,15 +560,21 @@ impl OrbitApp {
     }
 
     fn render_left_panel(&mut self, ctx: &egui::Context) {
+        let p = self.palette();
         egui::SidePanel::left("left_panel")
             .resizable(true)
-            .default_width(250.0)
-            .min_width(180.0)
+            .default_width(230.0)
+            .min_width(170.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(p.bg_sidebar)
+                    .stroke(Stroke::new(1.0_f32, p.border))
+                    .inner_margin(egui::Margin::same(8.0)),
+            )
             .show(ctx, |ui| {
-                ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.left_tab, LeftTab::Files, "Archivos");
                     ui.selectable_value(&mut self.left_tab, LeftTab::Sessions, "Sesiones");
+                    ui.selectable_value(&mut self.left_tab, LeftTab::Files, "Archivos");
                     ui.selectable_value(
                         &mut self.left_tab,
                         LeftTab::Skills,
@@ -436,7 +605,7 @@ impl OrbitApp {
                         switch_to = Some(s.id.clone());
                     }
                     if self.state.sessions.len() > 1
-                        && ui.small_button("×").on_hover_text("Eliminar").clicked()
+                        && ui.small_button("x").on_hover_text("Eliminar").clicked()
                     {
                         delete_id = Some(s.id.clone());
                     }
@@ -459,8 +628,9 @@ impl OrbitApp {
     }
 
     fn render_files_tab(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette();
         ui.horizontal(|ui| {
-            if ui.small_button("⬆").on_hover_text("Subir carpeta").clicked() {
+            if ui.small_button("..").on_hover_text("Subir carpeta").clicked() {
                 if let Some(parent) = self.current_dir.parent() {
                     self.current_dir = parent.to_path_buf();
                     self.refresh_dir();
@@ -469,7 +639,7 @@ impl OrbitApp {
             ui.label(
                 RichText::new(self.current_dir.display().to_string())
                     .size(11.0)
-                    .color(Color32::from_gray(150)),
+                    .color(p.text_muted),
             );
         });
         ui.add_space(4.0);
@@ -479,9 +649,9 @@ impl OrbitApp {
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (name, path, is_dir) in &self.dir_entries {
                 let label = if *is_dir {
-                    format!("📁 {name}")
+                    format!("[dir] {name}")
                 } else {
-                    format!("📄 {name}")
+                    format!("  {name}")
                 };
                 if ui.selectable_label(false, label).clicked() {
                     if *is_dir {
@@ -507,9 +677,9 @@ impl OrbitApp {
             ui.add(
                 egui::TextEdit::singleline(&mut self.skill_filter)
                     .hint_text("Filtrar skills...")
-                    .desired_width(160.0),
+                    .desired_width(135.0),
             );
-            if ui.small_button("↻").clicked() {
+            if ui.small_button("Refrescar").clicked() {
                 self.refresh_skills();
             }
         });
@@ -545,17 +715,27 @@ impl OrbitApp {
             self.open_file_path = Some(PathBuf::from(&s.path));
             self.selected_artifact_idx = None;
             self.right_tab = RightTab::Editor;
+            self.show_aux_panel = true;
         }
     }
 
     fn render_right_panel(&mut self, ctx: &egui::Context) {
+        if !self.show_aux_panel {
+            return;
+        }
+        let p = self.palette();
+        let tool_count = self.active_session().tool_log.len();
         egui::SidePanel::right("right_panel")
             .resizable(true)
-            .default_width(380.0)
+            .default_width(360.0)
             .min_width(240.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(p.bg_sidebar)
+                    .stroke(Stroke::new(1.0_f32, p.border))
+                    .inner_margin(egui::Margin::same(8.0)),
+            )
             .show(ctx, |ui| {
-                ui.add_space(4.0);
-                let tool_count = self.active_session().tool_log.len();
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.right_tab, RightTab::Editor, "Editor / Diff");
                     ui.selectable_value(&mut self.right_tab, RightTab::Terminal, "Terminal");
@@ -576,7 +756,7 @@ impl OrbitApp {
     }
 
     fn render_editor_tab(&mut self, ui: &mut egui::Ui) {
-        // Artifact strip
+        let p = self.palette();
         let art_titles: Vec<String> = self
             .active_session()
             .artifacts
@@ -610,13 +790,13 @@ impl OrbitApp {
                 egui::ScrollArea::both().show(ui, |ui| {
                     for line in diff_text.lines() {
                         let color = if line.starts_with('+') && !line.starts_with("+++") {
-                            Color32::from_rgb(120, 230, 145)
+                            p.green
                         } else if line.starts_with('-') && !line.starts_with("---") {
-                            Color32::from_rgb(245, 120, 120)
+                            p.red
                         } else if line.starts_with("@@") {
-                            Color32::from_rgb(110, 190, 255)
+                            p.accent
                         } else {
-                            Color32::from_gray(205)
+                            p.text_primary
                         };
                         ui.label(RichText::new(line).monospace().size(12.0).color(color));
                     }
@@ -633,9 +813,9 @@ impl OrbitApp {
                 ui.label(
                     RichText::new(path.display().to_string())
                         .size(11.0)
-                        .color(Color32::from_gray(175)),
+                        .color(p.text_muted),
                 );
-                if ui.button("💾 Guardar").clicked() {
+                if ui.button("Guardar").clicked() {
                     self.save_open_file();
                 }
             });
@@ -652,18 +832,19 @@ impl OrbitApp {
             ui.centered_and_justified(|ui| {
                 ui.label(
                     RichText::new("Selecciona un archivo o skill\npara verlo/editarlo aquí.")
-                        .color(Color32::from_gray(135)),
+                        .color(p.text_muted),
                 );
             });
         }
     }
 
     fn render_terminal_tab(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("$").monospace().color(Color32::from_rgb(96, 200, 255)));
+            ui.label(RichText::new("$").monospace().color(p.accent));
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut self.terminal_input)
-                    .hint_text("Comando bash (ej. ls -la, cargo check)...")
+                    .hint_text("Comando bash...")
                     .font(FontId::monospace(12.5))
                     .desired_width(ui.available_width() - 75.0),
             );
@@ -684,11 +865,7 @@ impl OrbitApp {
             .show(ui, |ui| {
                 for (cmd, ok, out) in &self.terminal_log {
                     let badge = if *ok { "OK" } else { "ERR" };
-                    let color = if *ok {
-                        Color32::from_rgb(120, 230, 145)
-                    } else {
-                        Color32::from_rgb(245, 120, 120)
-                    };
+                    let color = if *ok { p.green } else { p.red };
                     ui.label(
                         RichText::new(format!("[{badge}] $ {cmd}"))
                             .monospace()
@@ -699,7 +876,7 @@ impl OrbitApp {
                         RichText::new(out)
                             .monospace()
                             .size(11.5)
-                            .color(Color32::from_gray(210)),
+                            .color(p.text_primary),
                     );
                     ui.add_space(6.0);
                 }
@@ -707,45 +884,42 @@ impl OrbitApp {
     }
 
     fn render_tools_tab(&self, ui: &mut egui::Ui) {
+        let p = self.palette();
         let log = &self.active_session().tool_log;
         if log.is_empty() {
             ui.label(
                 RichText::new("Aún no se han ejecutado herramientas en esta sesión.")
-                    .color(Color32::from_gray(140)),
+                    .color(p.text_muted),
             );
             return;
         }
         egui::ScrollArea::vertical().show(ui, |ui| {
             for rec in log.iter().rev() {
                 egui::Frame::none()
-                    .fill(Color32::from_rgb(28, 32, 42))
+                    .fill(p.bg_elevated)
                     .rounding(Rounding::same(6.0))
                     .inner_margin(8.0)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            let color = if rec.ok {
-                                Color32::from_rgb(120, 230, 145)
-                            } else {
-                                Color32::from_rgb(245, 120, 120)
-                            };
+                            let color = if rec.ok { p.green } else { p.red };
                             ui.label(RichText::new(&rec.name).strong().color(color));
                             ui.label(
                                 RichText::new(rec.timestamp.format("%H:%M:%S").to_string())
                                     .size(10.5)
-                                    .color(Color32::from_gray(140)),
+                                    .color(p.text_muted),
                             );
                         });
                         ui.label(
                             RichText::new(&rec.arguments)
                                 .monospace()
                                 .size(11.0)
-                                .color(Color32::from_rgb(150, 200, 255)),
+                                .color(p.accent),
                         );
                         ui.label(
                             RichText::new(&rec.output)
                                 .monospace()
                                 .size(11.0)
-                                .color(Color32::from_gray(200)),
+                                .color(p.text_primary),
                         );
                     });
                 ui.add_space(6.0);
@@ -754,161 +928,462 @@ impl OrbitApp {
     }
 
     fn render_center_panel(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            // Live checklist steps bar
-            let steps = self.active_session().steps.clone();
-            if !steps.is_empty() {
+        let p = self.palette();
+
+        egui::CentralPanel::default()
+            .frame(
                 egui::Frame::none()
-                    .fill(Color32::from_rgb(26, 31, 40))
-                    .rounding(Rounding::same(6.0))
-                    .inner_margin(8.0)
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            for st in &steps {
-                                let (icon, col) = match st.status {
-                                    StepStatus::Done => ("✓", Color32::from_rgb(120, 230, 145)),
-                                    StepStatus::InProgress => ("◐", Color32::from_rgb(255, 205, 95)),
-                                    StepStatus::Failed => ("✗", Color32::from_rgb(245, 120, 120)),
-                                    StepStatus::Pending => ("○", Color32::from_gray(145)),
-                                };
-                                ui.label(
-                                    RichText::new(format!("{icon} {}", st.title))
-                                        .size(12.0)
-                                        .color(col),
-                                );
-                            }
-                        });
-                    });
-                ui.add_space(6.0);
-            }
+                    .fill(p.bg_canvas)
+                    .inner_margin(egui::Margin::symmetric(18.0, 12.0)),
+            )
+            .show(ctx, |ui| {
+                // Center clean column like Antigravity
+                let col_width = ui.available_width().min(860.0);
+                let side_pad = ((ui.available_width() - col_width) * 0.5).max(0.0);
 
-            // Messages area
-            let input_height = 132.0;
-            let scroll_height = (ui.available_height() - input_height).max(80.0);
-            egui::ScrollArea::vertical()
-                .max_height(scroll_height)
-                .auto_shrink([false, false])
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    for msg in &self.active_session().messages {
-                        let (bg, border, label, label_col) = match msg.role {
-                            Role::User => (
-                                Color32::from_rgb(31, 48, 69),
-                                Color32::from_rgb(65, 120, 185),
-                                "Tú",
-                                Color32::from_rgb(130, 195, 255),
-                            ),
-                            Role::Tool => (
-                                Color32::from_rgb(26, 34, 32),
-                                Color32::from_rgb(62, 125, 98),
-                                msg.tool_name.as_deref().unwrap_or("Herramienta"),
-                                Color32::from_rgb(120, 230, 165),
-                            ),
-                            Role::Assistant | Role::System => (
-                                Color32::from_rgb(26, 29, 37),
-                                Color32::from_rgb(55, 62, 78),
-                                "Orbit",
-                                Color32::from_rgb(190, 170, 255),
-                            ),
+                ui.horizontal(|ui| {
+                    if side_pad > 0.0 {
+                        ui.add_space(side_pad);
+                    }
+                    ui.vertical(|ui| {
+                        ui.set_width(col_width);
+
+                        // Live checklist steps bar
+                        let steps = self.active_session().steps.clone();
+                        if !steps.is_empty() {
+                            egui::Frame::none()
+                                .fill(p.bg_surface)
+                                .stroke(Stroke::new(1.0_f32, p.border))
+                                .rounding(Rounding::same(10.0))
+                                .inner_margin(8.0)
+                                .show(ui, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        for st in &steps {
+                                            let (icon, col) = match st.status {
+                                                StepStatus::Done => ("[ok]", p.green),
+                                                StepStatus::InProgress => ("[..]", p.amber),
+                                                StepStatus::Failed => ("[x]", p.red),
+                                                StepStatus::Pending => ("[ ]", p.text_muted),
+                                            };
+                                            ui.label(
+                                                RichText::new(format!("{icon} {}", st.title))
+                                                    .size(12.0)
+                                                    .color(col),
+                                            );
+                                        }
+                                    });
+                                });
+                            ui.add_space(8.0);
+                        }
+
+                        // Messages scroll area
+                        let approval_reserve = if self.pending_approval.is_some() {
+                            86.0
+                        } else {
+                            0.0
                         };
+                        let bottom_composer_reserve = 128.0 + approval_reserve;
+                        let scroll_height =
+                            (ui.available_height() - bottom_composer_reserve).max(90.0);
 
-                        egui::Frame::none()
-                            .fill(bg)
-                            .stroke(Stroke::new(1.0_f32, border))
-                            .rounding(Rounding::same(8.0))
-                            .inner_margin(10.0)
+                        egui::ScrollArea::vertical()
+                            .max_height(scroll_height)
+                            .auto_shrink([false, false])
+                            .stick_to_bottom(true)
                             .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(label).strong().size(12.0).color(label_col));
+                                for msg in &self.active_session().messages {
+                                    match msg.role {
+                                        Role::User => {
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::TOP),
+                                                |ui| {
+                                                    egui::Frame::none()
+                                                        .fill(p.bg_user_msg)
+                                                        .stroke(Stroke::new(1.0_f32, p.border))
+                                                        .rounding(Rounding::same(12.0))
+                                                        .inner_margin(egui::Margin::symmetric(
+                                                            12.0, 8.0,
+                                                        ))
+                                                        .show(ui, |ui| {
+                                                            ui.set_max_width(col_width * 0.78);
+                                                            ui.label(
+                                                                RichText::new(&msg.content)
+                                                                    .size(13.5)
+                                                                    .color(p.text_primary),
+                                                            );
+                                                        });
+                                                },
+                                            );
+                                        }
+                                        Role::Tool => {
+                                            egui::Frame::none()
+                                                .fill(p.bg_surface)
+                                                .stroke(Stroke::new(1.0_f32, p.border))
+                                                .rounding(Rounding::same(8.0))
+                                                .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                                                .show(ui, |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    let tname = msg
+                                                        .tool_name
+                                                        .as_deref()
+                                                        .unwrap_or("Herramienta");
+                                                    ui.label(
+                                                        RichText::new(tname)
+                                                            .size(11.5)
+                                                            .strong()
+                                                            .color(p.green),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(&msg.content)
+                                                            .monospace()
+                                                            .size(11.5)
+                                                            .color(p.text_muted),
+                                                    );
+                                                });
+                                        }
+                                        Role::Assistant | Role::System => {
+                                            ui.vertical(|ui| {
+                                                ui.horizontal(|ui| {
+                                                    let r = paint_icon_box(ui, 13.0);
+                                                    ui.painter().circle_filled(
+                                                        r.center(),
+                                                        3.5,
+                                                        p.accent,
+                                                    );
+                                                    ui.label(
+                                                        RichText::new("Orbit")
+                                                            .strong()
+                                                            .size(12.0)
+                                                            .color(p.text_muted),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(
+                                                            msg.timestamp.format("%H:%M").to_string(),
+                                                        )
+                                                        .size(10.5)
+                                                        .color(p.text_muted),
+                                                    );
+                                                });
+                                                ui.add_space(3.0);
+                                                ui.label(
+                                                    RichText::new(&msg.content)
+                                                        .size(13.5)
+                                                        .color(p.text_primary),
+                                                );
+                                            });
+                                        }
+                                    }
+                                    ui.add_space(12.0);
+                                }
+                            });
+
+                        // Inline approval request banner when permission mode requires asking
+                        let mut approval_decision: Option<bool> = None;
+                        if let Some(req) = &self.pending_approval {
+                            egui::Frame::none()
+                                .fill(p.bg_elevated)
+                                .stroke(Stroke::new(1.2_f32, p.amber))
+                                .rounding(Rounding::same(10.0))
+                                .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        let r = paint_icon_box(ui, 16.0);
+                                        draw_shield_icon(ui.painter(), r, p.amber, false);
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Permiso requerido para ejecutar: {}",
+                                                req.tool_name
+                                            ))
+                                            .strong()
+                                            .size(12.5)
+                                            .color(p.text_primary),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new("Rechazar")
+                                                                .color(p.red),
+                                                        )
+                                                        .rounding(Rounding::same(6.0)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    approval_decision = Some(false);
+                                                }
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new("Permitir")
+                                                                .strong()
+                                                                .color(p.green),
+                                                        )
+                                                        .fill(p.green_bg)
+                                                        .stroke(Stroke::new(
+                                                            1.0_f32,
+                                                            p.green_border,
+                                                        ))
+                                                        .rounding(Rounding::same(6.0)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    approval_decision = Some(true);
+                                                }
+                                            },
+                                        );
+                                    });
+                                    let preview = if req.arguments.len() > 160 {
+                                        format!("{}...", &req.arguments[..160])
+                                    } else {
+                                        req.arguments.clone()
+                                    };
                                     ui.label(
-                                        RichText::new(msg.timestamp.format("%H:%M").to_string())
-                                            .size(10.5)
-                                            .color(Color32::from_gray(130)),
+                                        RichText::new(preview)
+                                            .monospace()
+                                            .size(11.0)
+                                            .color(p.text_muted),
                                     );
                                 });
-                                ui.add_space(3.0);
-                                ui.label(
-                                    RichText::new(&msg.content)
-                                        .size(13.0)
-                                        .color(Color32::from_gray(232)),
-                                );
+                            ui.add_space(6.0);
+                        }
+                        if let Some(decision) = approval_decision {
+                            if let Some(req) = self.pending_approval.take() {
+                                let _ = req.reply_tx.send(decision);
+                            }
+                        }
+
+                        // Main prompt box card (clean Antigravity style)
+                        egui::Frame::none()
+                            .fill(p.bg_surface)
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .rounding(Rounding::same(12.0))
+                            .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let text_edit = egui::TextEdit::multiline(&mut self.prompt_input)
+                                        .hint_text("Pregunta cualquier cosa, usa /ls, /read, /search, /run...")
+                                        .frame(false)
+                                        .desired_rows(2)
+                                        .desired_width(ui.available_width() - 88.0);
+                                    let resp = ui.add(text_edit);
+                                    let ctrl_enter = resp.has_focus()
+                                        && ui.input(|i| {
+                                            i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)
+                                        });
+
+                                    let send_btn = ui.add_enabled(
+                                        !self.is_busy,
+                                        egui::Button::new(
+                                            RichText::new("Enviar").strong().size(12.5),
+                                        )
+                                        .rounding(Rounding::same(8.0))
+                                        .min_size(Vec2::new(76.0, 40.0)),
+                                    );
+                                    if send_btn.clicked() || ctrl_enter {
+                                        self.send_prompt();
+                                    }
+                                });
                             });
-                        ui.add_space(8.0);
+
+                        ui.add_space(6.0);
+
+                        // Bottom bar BELOW the main prompt box:
+                        // Left: Model selector pill | Right: tok/s · Caché · Context ring · Permissions pill
+                        ui.horizontal(|ui| {
+                            self.render_bottom_model_pill(ui);
+                            if let Some(status) = &self.model_fetch_status {
+                                ui.label(RichText::new(status).size(11.0).color(p.text_muted));
+                            }
+
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    // Permissions selector pill (rightmost)
+                                    self.render_bottom_permissions_pill(ui);
+                                    ui.label(RichText::new("·").color(p.text_muted));
+
+                                    // Context ring %
+                                    let metrics = self.active_session().metrics.clone();
+                                    ui.label(
+                                        RichText::new(format!("{:.0}%", metrics.context_pct))
+                                            .size(11.5)
+                                            .strong()
+                                            .color(p.text_primary),
+                                    );
+                                    let ring_rect = paint_icon_box(ui, 14.0);
+                                    draw_context_ring(
+                                        ui.painter(),
+                                        ring_rect,
+                                        metrics.context_pct,
+                                        p.border,
+                                        p.green,
+                                    );
+
+                                    ui.label(RichText::new("·").color(p.text_muted));
+
+                                    // Cache %
+                                    ui.label(
+                                        RichText::new(format!("{:.1}%", metrics.cache_hit_pct))
+                                            .size(11.5)
+                                            .strong()
+                                            .color(p.text_primary),
+                                    );
+                                    ui.label(
+                                        RichText::new("Caché").size(11.5).color(p.text_muted),
+                                    );
+
+                                    ui.label(RichText::new("·").color(p.text_muted));
+
+                                    // tok/s
+                                    ui.label(RichText::new("tok/s").size(11.5).color(p.text_muted));
+                                    ui.label(
+                                        RichText::new(format!("{:.1}", metrics.tokens_per_sec))
+                                            .size(11.5)
+                                            .strong()
+                                            .color(p.text_primary),
+                                    );
+                                },
+                            );
+                        });
+                    });
+                });
+            });
+    }
+
+    fn render_bottom_model_pill(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette();
+        let active_provider = self.state.provider.kind;
+        let model_name = self.current_model_display_name();
+        let thinking_label = self.state.provider.thinking_level.label();
+
+        let frame = egui::Frame::none()
+            .fill(if self.show_model_menu {
+                p.green_bg
+            } else {
+                p.bg_surface
+            })
+            .stroke(Stroke::new(
+                1.0_f32,
+                if self.show_model_menu {
+                    p.green_border
+                } else {
+                    p.border
+                },
+            ))
+            .rounding(Rounding::same(8.0))
+            .inner_margin(egui::Margin::symmetric(8.0, 4.0));
+
+        let resp = frame
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    self.paint_provider_icon(ui, active_provider, 14.0);
+                    ui.label(RichText::new(model_name).size(12.0).color(p.text_primary));
+                    ui.label(
+                        RichText::new(thinking_label)
+                            .size(11.5)
+                            .strong()
+                            .color(p.green),
+                    );
+                    let chev = paint_icon_box(ui, 10.0);
+                    draw_chevron_down(ui.painter(), chev, p.text_muted);
+                });
+            })
+            .response;
+
+        let click = ui.interact(resp.rect, ui.id().with("bottom_model_pill"), Sense::click());
+        if click.hovered() && !self.show_model_menu {
+            ui.painter().rect_stroke(
+                resp.rect,
+                Rounding::same(8.0),
+                Stroke::new(1.0_f32, p.border_active),
+            );
+        }
+        if click.clicked() {
+            self.show_model_menu = !self.show_model_menu;
+            if self.show_model_menu {
+                self.show_permissions_menu = false;
+            }
+        }
+    }
+
+    fn render_bottom_permissions_pill(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette();
+        let mode = self.state.permissions;
+
+        let frame = egui::Frame::none()
+            .fill(if self.show_permissions_menu {
+                p.bg_elevated
+            } else {
+                Color32::TRANSPARENT
+            })
+            .stroke(if self.show_permissions_menu {
+                Stroke::new(1.0_f32, p.border_active)
+            } else {
+                Stroke::NONE
+            })
+            .rounding(Rounding::same(6.0))
+            .inner_margin(egui::Margin::symmetric(6.0, 3.0));
+
+        let resp = frame
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let chev = paint_icon_box(ui, 10.0);
+                    draw_chevron_down(ui.painter(), chev, p.text_muted);
+                    ui.label(
+                        RichText::new(mode.short_label())
+                            .size(11.5)
+                            .color(p.text_primary),
+                    );
+                    let icon_rect = paint_icon_box(ui, 13.0);
+                    match mode {
+                        PermissionMode::Turbo => draw_bolt_icon(ui.painter(), icon_rect, p.red),
+                        PermissionMode::Default => {
+                            draw_shield_icon(ui.painter(), icon_rect, p.text_muted, true)
+                        }
+                        PermissionMode::AskReview => {
+                            draw_shield_icon(ui.painter(), icon_rect, p.text_muted, false)
+                        }
                     }
                 });
+            })
+            .response;
 
-            ui.separator();
-            ui.horizontal(|ui| {
-                let model_btn_text = format!(
-                    "✦ {}  {} ▾",
-                    self.current_model_display_name(),
-                    self.state.provider.thinking_level.label()
-                );
-                let btn = egui::Button::new(
-                    RichText::new(model_btn_text)
-                        .size(11.5)
-                        .color(Color32::from_rgb(130, 225, 175)),
-                )
-                .fill(if self.show_model_menu {
-                    Color32::from_rgb(20, 52, 38)
-                } else {
-                    Color32::from_rgb(22, 26, 34)
-                })
-                .stroke(Stroke::new(
-                    1.0_f32,
-                    if self.show_model_menu {
-                        Color32::from_rgb(56, 155, 98)
-                    } else {
-                        Color32::from_rgb(48, 56, 70)
-                    },
-                ))
-                .rounding(Rounding::same(6.0));
-                if ui.add(btn).clicked() {
-                    self.show_model_menu = !self.show_model_menu;
-                }
-                if let Some(status) = &self.model_fetch_status {
-                    ui.label(
-                        RichText::new(status)
-                            .size(10.5)
-                            .color(Color32::from_gray(140)),
-                    );
-                }
-            });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let text_edit = egui::TextEdit::multiline(&mut self.prompt_input)
-                    .hint_text("Escribe tu instrucción (o /ls, /read archivo, /search texto, /run cmd)...")
-                    .desired_rows(3)
-                    .desired_width(ui.available_width() - 95.0);
-                let resp = ui.add(text_edit);
-                let ctrl_enter = resp.has_focus()
-                    && ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter));
-
-                let send_btn = ui.add_enabled(
-                    !self.is_busy,
-                    egui::Button::new("Enviar ▶").min_size(Vec2::new(82.0, 54.0)),
-                );
-                if send_btn.clicked() || ctrl_enter {
-                    self.send_prompt();
-                }
-            });
-        });
+        let click = ui.interact(
+            resp.rect,
+            ui.id().with("bottom_permissions_pill"),
+            Sense::click(),
+        );
+        if click.hovered() && !self.show_permissions_menu {
+            ui.painter().rect_stroke(
+                resp.rect,
+                Rounding::same(6.0),
+                Stroke::new(1.0_f32, p.border),
+            );
+        }
+        if click.clicked() {
+            self.show_permissions_menu = !self.show_permissions_menu;
+            if self.show_permissions_menu {
+                self.show_model_menu = false;
+            }
+        }
     }
 
     fn render_model_menu(&mut self, ctx: &egui::Context) {
         if !self.show_model_menu {
             return;
         }
-
+        let p = self.palette();
         let mut close_menu = false;
         let mut open_usage = false;
         let mut trigger_refresh = false;
         let mut selected_choice: Option<(ProviderKind, String, Option<ThinkingLevel>)> = None;
 
         let panel_frame = egui::Frame::none()
-            .fill(Color32::from_rgb(18, 20, 26))
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(46, 52, 66)))
+            .fill(p.bg_surface)
+            .stroke(Stroke::new(1.0_f32, p.border))
             .rounding(Rounding::same(12.0))
             .inner_margin(egui::Margin::same(12.0));
 
@@ -918,31 +1393,26 @@ impl OrbitApp {
             .collapsible(false)
             .frame(panel_frame)
             .default_width(340.0)
-            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -120.0))
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(-160.0, -48.0))
             .show(ctx, |ui| {
-                ui.set_min_width(328.0);
+                ui.set_min_width(330.0);
 
-                // Header: Modelo + refresh button
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("Modelo")
                             .size(13.0)
                             .strong()
-                            .color(Color32::from_gray(205)),
+                            .color(p.text_primary),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .small_button("×")
-                            .on_hover_text("Cerrar")
-                            .clicked()
-                        {
+                        if ui.small_button("x").on_hover_text("Cerrar").clicked() {
                             close_menu = true;
                         }
                         let is_fetching = self.model_fetch_rx.is_some();
-                        let refresh_label = if is_fetching { "…" } else { "↻" };
+                        let refresh_label = if is_fetching { "..." } else { "Actualizar" };
                         if ui
                             .add_enabled(!is_fetching, egui::Button::new(refresh_label).small())
-                            .on_hover_text("Actualizar modelos desde tu API")
+                            .on_hover_text("Detectar modelos desde tu API")
                             .clicked()
                         {
                             trigger_refresh = true;
@@ -951,7 +1421,6 @@ impl OrbitApp {
                 });
                 ui.add_space(6.0);
 
-                // Catalog model rows
                 egui::ScrollArea::vertical()
                     .max_height(265.0)
                     .show(ui, |ui| {
@@ -959,22 +1428,14 @@ impl OrbitApp {
                             let is_active = self.state.provider.model == opt.id
                                 && self.state.provider.kind == opt.provider;
                             let row_fill = if is_active {
-                                Color32::from_rgb(16, 46, 33)
+                                p.green_bg
                             } else {
                                 Color32::TRANSPARENT
                             };
                             let row_stroke = if is_active {
-                                Stroke::new(1.2_f32, Color32::from_rgb(50, 152, 92))
+                                Stroke::new(1.2_f32, p.green_border)
                             } else {
                                 Stroke::NONE
-                            };
-
-                            let (icon, icon_color) = match opt.provider {
-                                ProviderKind::Gemini => ("✦", Color32::from_rgb(76, 198, 224)),
-                                ProviderKind::Anthropic => ("✴", Color32::from_rgb(232, 138, 102)),
-                                ProviderKind::OpenAiCompatible | ProviderKind::Ollama => {
-                                    ("◎", Color32::from_rgb(168, 185, 220))
-                                }
                             };
 
                             let frame_resp = egui::Frame::none()
@@ -985,11 +1446,11 @@ impl OrbitApp {
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new(icon).size(14.0).color(icon_color));
+                                        self.paint_provider_icon(ui, opt.provider, 15.0);
                                         ui.label(
                                             RichText::new(opt.display_name)
                                                 .size(13.0)
-                                                .color(Color32::from_gray(236)),
+                                                .color(p.text_primary),
                                         );
                                         let lvl_text = if is_active {
                                             self.state.provider.thinking_level.label()
@@ -1000,22 +1461,19 @@ impl OrbitApp {
                                             RichText::new(lvl_text)
                                                 .size(12.5)
                                                 .strong()
-                                                .color(Color32::from_rgb(78, 208, 128)),
+                                                .color(p.green),
                                         );
                                         if opt.is_new {
                                             egui::Frame::none()
-                                                .fill(Color32::from_rgb(30, 34, 42))
-                                                .stroke(Stroke::new(
-                                                    1.0_f32,
-                                                    Color32::from_rgb(66, 74, 88),
-                                                ))
+                                                .fill(p.bg_elevated)
+                                                .stroke(Stroke::new(1.0_f32, p.border))
                                                 .rounding(Rounding::same(10.0))
                                                 .inner_margin(egui::Margin::symmetric(6.0, 1.0))
                                                 .show(ui, |ui| {
                                                     ui.label(
                                                         RichText::new("Nuevo")
                                                             .size(10.5)
-                                                            .color(Color32::from_gray(190)),
+                                                            .color(p.text_muted),
                                                     );
                                                 });
                                         }
@@ -1023,14 +1481,8 @@ impl OrbitApp {
                                             ui.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
                                                 |ui| {
-                                                    ui.label(
-                                                        RichText::new("✓")
-                                                            .size(13.0)
-                                                            .strong()
-                                                            .color(Color32::from_rgb(
-                                                                120, 232, 160,
-                                                            )),
-                                                    );
+                                                    let chk = paint_icon_box(ui, 13.0);
+                                                    draw_check_icon(ui.painter(), chk, p.green);
                                                 },
                                             );
                                         }
@@ -1046,7 +1498,7 @@ impl OrbitApp {
                                 ui.painter().rect_stroke(
                                     frame_resp.response.rect,
                                     Rounding::same(8.0),
-                                    Stroke::new(1.0_f32, Color32::from_rgb(70, 78, 94)),
+                                    Stroke::new(1.0_f32, p.border),
                                 );
                             }
                             if click.clicked() {
@@ -1058,7 +1510,6 @@ impl OrbitApp {
                             }
                         }
 
-                        // Extra models detected via live API refresh
                         let extras: Vec<String> = self
                             .fetched_models
                             .iter()
@@ -1071,13 +1522,12 @@ impl OrbitApp {
                             ui.label(
                                 RichText::new("Detectados en tu API")
                                     .size(11.0)
-                                    .color(Color32::from_gray(150)),
+                                    .color(p.text_muted),
                             );
                             for id in extras {
                                 let is_active = self.state.provider.model == id;
                                 if ui.selectable_label(is_active, &id).clicked() {
-                                    selected_choice =
-                                        Some((self.state.provider.kind, id, None));
+                                    selected_choice = Some((self.state.provider.kind, id, None));
                                 }
                             }
                         }
@@ -1087,20 +1537,19 @@ impl OrbitApp {
                 ui.separator();
                 ui.add_space(4.0);
 
-                // Reasoning level header + custom gradient slider
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("Nivel de razonamiento")
                             .size(12.5)
                             .strong()
-                            .color(Color32::from_gray(220)),
+                            .color(p.text_primary),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
                             RichText::new(self.state.provider.thinking_level.label())
                                 .size(12.5)
                                 .strong()
-                                .color(Color32::from_rgb(96, 168, 255)),
+                                .color(p.accent),
                         );
                     });
                 });
@@ -1116,15 +1565,10 @@ impl OrbitApp {
                 ui.separator();
                 ui.add_space(2.0);
 
-                // Footer: Ver uso >
                 let usage_resp = ui.add(
-                    egui::Button::new(
-                        RichText::new("◔ Ver uso")
-                            .size(12.5)
-                            .color(Color32::from_gray(205)),
-                    )
-                    .fill(Color32::TRANSPARENT)
-                    .min_size(Vec2::new(ui.available_width(), 24.0)),
+                    egui::Button::new(RichText::new("Ver uso").size(12.5).color(p.text_primary))
+                        .fill(Color32::TRANSPARENT)
+                        .min_size(Vec2::new(ui.available_width(), 24.0)),
                 );
                 if usage_resp.clicked() {
                     open_usage = true;
@@ -1142,7 +1586,7 @@ impl OrbitApp {
             }
             self.persist();
             self.status_text = format!(
-                "Modelo: {} ({})",
+                "{} ({})",
                 self.current_model_display_name(),
                 self.state.provider.thinking_level.label()
             );
@@ -1160,18 +1604,160 @@ impl OrbitApp {
         }
     }
 
+    fn render_permissions_menu(&mut self, ctx: &egui::Context) {
+        if !self.show_permissions_menu {
+            return;
+        }
+        let p = self.palette();
+        let mut chosen: Option<PermissionMode> = None;
+        let mut close_menu = false;
+
+        let panel_frame = egui::Frame::none()
+            .fill(p.bg_surface)
+            .stroke(Stroke::new(1.0_f32, p.border))
+            .rounding(Rounding::same(12.0))
+            .inner_margin(egui::Margin::same(12.0));
+
+        egui::Window::new("permissions_selector_popover")
+            .title_bar(false)
+            .resizable(false)
+            .collapsible(false)
+            .frame(panel_frame)
+            .default_width(340.0)
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-32.0, -48.0))
+            .show(ctx, |ui| {
+                ui.set_min_width(325.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Permisos")
+                            .size(12.5)
+                            .strong()
+                            .color(p.text_muted),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("x").clicked() {
+                            close_menu = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+
+                for mode in PermissionMode::all() {
+                    let is_active = self.state.permissions == *mode;
+                    let is_from_settings = self.state.default_permissions == *mode;
+                    let row_fill = if is_active {
+                        p.bg_elevated
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    let row_stroke = if is_active {
+                        Stroke::new(1.0_f32, p.border)
+                    } else {
+                        Stroke::NONE
+                    };
+
+                    let frame_resp = egui::Frame::none()
+                        .fill(row_fill)
+                        .stroke(row_stroke)
+                        .rounding(Rounding::same(8.0))
+                        .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let icon_rect = paint_icon_box(ui, 16.0);
+                                match mode {
+                                    PermissionMode::AskReview => {
+                                        draw_shield_icon(ui.painter(), icon_rect, p.text_muted, false)
+                                    }
+                                    PermissionMode::Default => {
+                                        draw_shield_icon(ui.painter(), icon_rect, p.text_muted, true)
+                                    }
+                                    PermissionMode::Turbo => {
+                                        draw_bolt_icon(ui.painter(), icon_rect, p.red)
+                                    }
+                                }
+                                ui.add_space(4.0);
+                                ui.vertical(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(mode.label())
+                                                .size(13.0)
+                                                .strong()
+                                                .color(p.text_primary),
+                                        );
+                                        if is_from_settings {
+                                            egui::Frame::none()
+                                                .fill(p.bg_surface)
+                                                .stroke(Stroke::new(1.0_f32, p.border))
+                                                .rounding(Rounding::same(10.0))
+                                                .inner_margin(egui::Margin::symmetric(6.0, 1.0))
+                                                .show(ui, |ui| {
+                                                    ui.label(
+                                                        RichText::new("De los ajustes")
+                                                            .size(10.5)
+                                                            .color(p.text_muted),
+                                                    );
+                                                });
+                                        }
+                                    });
+                                    ui.label(
+                                        RichText::new(mode.description())
+                                            .size(11.5)
+                                            .color(p.text_muted),
+                                    );
+                                });
+                                if is_active {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let chk = paint_icon_box(ui, 13.0);
+                                            draw_check_icon(ui.painter(), chk, p.text_primary);
+                                        },
+                                    );
+                                }
+                            });
+                        });
+
+                    let click = ui.interact(
+                        frame_resp.response.rect,
+                        ui.id().with(mode.label()),
+                        Sense::click(),
+                    );
+                    if click.hovered() && !is_active {
+                        ui.painter().rect_stroke(
+                            frame_resp.response.rect,
+                            Rounding::same(8.0),
+                            Stroke::new(1.0_f32, p.border),
+                        );
+                    }
+                    if click.clicked() {
+                        chosen = Some(*mode);
+                    }
+                }
+            });
+
+        if let Some(m) = chosen {
+            self.state.permissions = m;
+            self.persist();
+            self.show_permissions_menu = false;
+        }
+        if close_menu {
+            self.show_permissions_menu = false;
+        }
+    }
+
     fn render_reasoning_slider(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette();
         let desired_size = Vec2::new(ui.available_width(), 34.0);
         let (rect, response) = ui.allocate_exact_size(desired_size, Sense::click_and_drag());
 
-        let track_rect = Rect::from_center_size(
-            rect.center(),
-            Vec2::new(rect.width() - 6.0, 26.0),
-        );
+        let track_rect =
+            Rect::from_center_size(rect.center(), Vec2::new(rect.width() - 6.0, 26.0));
         let radius = track_rect.height() * 0.5;
         let step_count = 3.0_f32;
 
-        if (response.clicked() || response.dragged()) && response.interact_pointer_pos().is_some() {
+        if (response.clicked() || response.dragged()) && response.interact_pointer_pos().is_some()
+        {
             let px = response.interact_pointer_pos().unwrap().x;
             let min_x = track_rect.left() + radius;
             let max_x = track_rect.right() - radius;
@@ -1186,15 +1772,13 @@ impl OrbitApp {
         let thumb_x =
             track_rect.left() + radius + frac * (track_rect.width() - track_rect.height());
 
-        // Track background
-        painter.rect_filled(track_rect, Rounding::same(radius), Color32::from_rgb(13, 15, 20));
+        painter.rect_filled(track_rect, Rounding::same(radius), p.bg_sidebar);
         painter.rect_stroke(
             track_rect,
             Rounding::same(radius),
-            Stroke::new(1.0_f32, Color32::from_rgb(42, 48, 60)),
+            Stroke::new(1.0_f32, p.border),
         );
 
-        // Filled cyan -> blue gradient segments
         let fill_right = (thumb_x + 4.0).min(track_rect.right());
         let steps = 20;
         let start_x = track_rect.left();
@@ -1229,7 +1813,6 @@ impl OrbitApp {
                 };
                 painter.rect_filled(seg, rnd, Color32::from_rgb(r, g, b));
             }
-            // Subtle glow sparkles inside gradient
             for (fx, fy, sr) in [(0.16, 0.35, 1.5), (0.38, 0.62, 1.2), (0.62, 0.38, 1.7)] {
                 let sx = start_x + total_w * fx;
                 let sy = track_rect.top() + track_rect.height() * fy;
@@ -1243,20 +1826,14 @@ impl OrbitApp {
             }
         }
 
-        // Stop dots along the track
         for i in 0..=3 {
             let f = i as f32 / step_count;
             let dx = track_rect.left() + radius + f * (track_rect.width() - track_rect.height());
             if i > active_idx {
-                painter.circle_filled(
-                    Pos2::new(dx, track_rect.center().y),
-                    2.0,
-                    Color32::from_gray(110),
-                );
+                painter.circle_filled(Pos2::new(dx, track_rect.center().y), 2.0, p.text_muted);
             }
         }
 
-        // Glowing white circular thumb
         painter.circle_filled(
             Pos2::new(thumb_x, track_rect.center().y),
             radius + 1.5,
@@ -1265,7 +1842,7 @@ impl OrbitApp {
         painter.circle_filled(
             Pos2::new(thumb_x, track_rect.center().y),
             radius - 1.5,
-            Color32::from_rgb(232, 240, 255),
+            Color32::from_rgb(236, 242, 255),
         );
     }
 
@@ -1273,17 +1850,17 @@ impl OrbitApp {
         if !self.show_usage_window {
             return;
         }
+        let p = self.palette();
         let mut open = self.show_usage_window;
         let session = self.active_session();
+        let metrics = session.metrics.clone();
         let msg_count = session.messages.len();
         let tool_count = session.tool_log.len();
-        let total_chars: usize = session.messages.iter().map(|m| m.content.len()).sum();
-        let est_tokens = total_chars / 4;
 
-        egui::Window::new("Uso de la sesión")
+        egui::Window::new("Uso y Telemetría")
             .open(&mut open)
             .resizable(false)
-            .default_width(300.0)
+            .default_width(320.0)
             .show(ctx, |ui| {
                 ui.label(
                     RichText::new(format!("Proveedor: {}", self.state.provider.kind.label()))
@@ -1295,14 +1872,25 @@ impl OrbitApp {
                     self.state.provider.thinking_level.label()
                 ));
                 ui.separator();
+                ui.label(format!("Velocidad: {:.1} tok/s", metrics.tokens_per_sec));
+                ui.label(format!(
+                    "Caché hit: {:.1}% ({} / {} tokens)",
+                    metrics.cache_hit_pct, metrics.cached_tokens, metrics.prompt_tokens
+                ));
+                ui.label(format!(
+                    "Contexto usado: {:.1}% (ventana {} tokens)",
+                    metrics.context_pct, metrics.context_window
+                ));
+                ui.separator();
                 ui.label(format!("Mensajes en sesión: {msg_count}"));
                 ui.label(format!("Herramientas ejecutadas: {tool_count}"));
-                ui.label(format!("Tokens estimados (historial): ~{est_tokens}"));
-                ui.add_space(6.0);
+                ui.add_space(4.0);
                 ui.label(
-                    RichText::new("El consumo real y créditos se facturan en la cuenta de tu API key.")
-                        .size(11.0)
-                        .color(Color32::from_gray(145)),
+                    RichText::new(
+                        "Métricas medidas en tiempo real desde las respuestas de tu API.",
+                    )
+                    .size(11.0)
+                    .color(p.text_muted),
                 );
             });
         if !open {
@@ -1315,11 +1903,40 @@ impl OrbitApp {
             return;
         }
         let mut open = self.show_settings;
-        egui::Window::new("Ajustes del Proveedor IA")
+        egui::Window::new("Ajustes de Orbit")
             .open(&mut open)
             .resizable(true)
-            .default_width(420.0)
+            .default_width(440.0)
             .show(ctx, |ui| {
+                ui.label(RichText::new("Apariencia").strong());
+                ui.horizontal(|ui| {
+                    for mode in ThemeMode::all() {
+                        if ui
+                            .selectable_value(&mut self.state.theme, *mode, mode.label())
+                            .clicked()
+                        {
+                            self.applied_theme = None;
+                            self.persist();
+                        }
+                    }
+                });
+                ui.separator();
+
+                ui.label(RichText::new("Permisos por defecto").strong());
+                ui.horizontal(|ui| {
+                    for pm in PermissionMode::all() {
+                        if ui
+                            .selectable_value(&mut self.state.default_permissions, *pm, pm.label())
+                            .clicked()
+                        {
+                            self.state.permissions = *pm;
+                            self.persist();
+                        }
+                    }
+                });
+                ui.separator();
+
+                ui.label(RichText::new("Proveedor IA").strong());
                 egui::ComboBox::from_label("Proveedor")
                     .selected_text(self.state.provider.kind.label())
                     .show_ui(ui, |ui| {
@@ -1372,6 +1989,7 @@ impl OrbitApp {
 
 impl eframe::App for OrbitApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.ensure_theme(ctx);
         self.poll_agent_events();
         self.poll_model_fetch();
         if self.is_busy || self.model_fetch_rx.is_some() {
@@ -1382,6 +2000,7 @@ impl eframe::App for OrbitApp {
         self.render_right_panel(ctx);
         self.render_center_panel(ctx);
         self.render_model_menu(ctx);
+        self.render_permissions_menu(ctx);
         self.render_usage_window(ctx);
         self.render_settings_window(ctx);
     }
@@ -1409,13 +2028,26 @@ fn read_dir_entries(dir: &Path) -> Vec<(String, PathBuf, bool)> {
     out
 }
 
-fn apply_dark_theme(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = Color32::from_rgb(17, 20, 26);
-    visuals.window_fill = Color32::from_rgb(20, 24, 32);
-    visuals.extreme_bg_color = Color32::from_rgb(12, 14, 19);
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(30, 35, 46);
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(44, 52, 68);
-    visuals.selection.bg_fill = Color32::from_rgb(38, 108, 165);
-    ctx.set_visuals(visuals);
+fn detect_system_light_theme(ctx: &egui::Context) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(output) = std::process::Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                "/v",
+                "AppsUseLightTheme",
+            ])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if text.contains("0x1") {
+                return true;
+            }
+            if text.contains("0x0") {
+                return false;
+            }
+        }
+    }
+    ctx.system_theme() == Some(egui::Theme::Light)
 }
