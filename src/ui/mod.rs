@@ -133,6 +133,7 @@ pub struct OrbitApp {
     scheduler_rx: Receiver<(String, Result<String, String>)>,
     scheduler_pending: usize,
     pub mcp_discover_rx: Option<Receiver<(bool, Vec<McpServerStatus>)>>,
+    customizations_rx: Option<Receiver<LoadedCustomizations>>,
 
     // Settings & MCP list UI state
     pub settings_section: SettingsSection,
@@ -151,6 +152,16 @@ pub struct OrbitApp {
     pub applied_theme: Option<ThemeMode>,
 }
 
+struct LoadedCustomizations {
+    skills: Vec<SkillInfo>,
+    rules: Vec<RuleInfo>,
+    plugins: Vec<PluginInfo>,
+    custom_agents: Vec<CustomAgentDef>,
+    hooks: HooksMap,
+    mcp_config: McpConfigFile,
+    mcp_config_raw: String,
+}
+
 impl OrbitApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let default_ws = std::env::current_dir()
@@ -158,15 +169,36 @@ impl OrbitApp {
             .unwrap_or_else(|_| ".".to_string());
 
         let state = load_state(default_ws);
-        let skills = load_skills_with_precedence(&state.workspace, &state.skill_roots);
-        let rules = load_rules(&state.workspace);
-        let plugins = load_plugins(&state.workspace, &state.plugin_enabled);
-        let custom_agents = load_custom_agents(&state.workspace);
-        let hooks = load_hooks(&state.workspace);
-        let (mcp_config, mcp_config_raw) = load_mcp_config();
         let current_dir = PathBuf::from(&state.workspace);
         let dir_entries = read_dir_entries(&current_dir);
-        let system_prefers_light = detect_system_light_theme(&cc.egui_ctx);
+        let system_prefers_light = if state.theme == ThemeMode::System {
+            detect_system_light_theme(&cc.egui_ctx)
+        } else {
+            false
+        };
+
+        // Load skills/rules/plugins/agents/hooks/MCP in background so the window opens instantly
+        let (cust_tx, cust_rx) = mpsc::channel();
+        let bg_ws = state.workspace.clone();
+        let bg_roots = state.skill_roots.clone();
+        let bg_plug_en = state.plugin_enabled.clone();
+        thread::spawn(move || {
+            let skills = load_skills_with_precedence(&bg_ws, &bg_roots);
+            let rules = load_rules(&bg_ws);
+            let plugins = load_plugins(&bg_ws, &bg_plug_en);
+            let custom_agents = load_custom_agents(&bg_ws);
+            let hooks = load_hooks(&bg_ws);
+            let (mcp_config, mcp_config_raw) = load_mcp_config();
+            let _ = cust_tx.send(LoadedCustomizations {
+                skills,
+                rules,
+                plugins,
+                custom_agents,
+                hooks,
+                mcp_config,
+                mcp_config_raw,
+            });
+        });
 
         let subagents = SubagentManager::new();
         if let Some(active_sess) = state
@@ -181,13 +213,13 @@ impl OrbitApp {
 
         let mut app = Self {
             state,
-            skills,
-            rules,
-            plugins,
-            custom_agents,
-            hooks,
-            mcp_config,
-            mcp_config_raw,
+            skills: Vec::new(),
+            rules: Vec::new(),
+            plugins: Vec::new(),
+            custom_agents: Vec::new(),
+            hooks: HooksMap::new(),
+            mcp_config: McpConfigFile::default(),
+            mcp_config_raw: "{\n  \"mcpServers\": {}\n}\n".to_string(),
             mcp_statuses: Vec::new(),
             active_view: MainView::Chat,
             aux_tab: AuxTab::Editor,
@@ -240,6 +272,7 @@ impl OrbitApp {
             scheduler_rx,
             scheduler_pending: 0,
             mcp_discover_rx: None,
+            customizations_rx: Some(cust_rx),
             settings_section: SettingsSection::General,
             settings_search: String::new(),
             show_mcp_json_editor: false,
@@ -437,6 +470,7 @@ impl OrbitApp {
 
         let history = {
             let s = self.active_session_mut();
+            let prev_history = s.messages.clone();
             let first = !s.messages.iter().any(|m| m.role == Role::User);
             s.messages.push(ChatMessage::with_attachments(
                 Role::User,
@@ -447,7 +481,7 @@ impl OrbitApp {
                 s.title = raw_input.chars().take(42).collect();
             }
             s.updated_at = Utc::now();
-            s.messages.clone()
+            prev_history
         };
 
         let term_summary = if self.terminal.history.is_empty() {
@@ -898,12 +932,23 @@ impl eframe::App for OrbitApp {
         self.poll_model_fetch();
         self.poll_scheduler_results();
         self.poll_mcp_discovery();
+        if let Some(loaded) = self.customizations_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.customizations_rx = None;
+            self.skills = loaded.skills;
+            self.rules = loaded.rules;
+            self.plugins = loaded.plugins;
+            self.custom_agents = loaded.custom_agents;
+            self.hooks = loaded.hooks;
+            self.mcp_config = loaded.mcp_config;
+            self.mcp_config_raw = loaded.mcp_config_raw;
+        }
         self.tick_scheduler();
 
         if self.is_busy
             || self.model_fetch_rx.is_some()
             || self.scheduler_pending > 0
             || self.mcp_discover_rx.is_some()
+            || self.customizations_rx.is_some()
         {
             ctx.request_repaint();
         } else if self

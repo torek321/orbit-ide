@@ -1,4 +1,5 @@
 use std::io::{BufRead, BufReader};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use reqwest::blocking::Client;
@@ -12,6 +13,23 @@ use crate::types::{
     model_context_window, resolve_api_model, AgentEvent, Attachment, ChatMessage, ProviderConfig,
     ProviderKind, Role, UsageMetrics,
 };
+
+fn shared_http_client() -> Result<&'static Client, String> {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    if let Some(c) = CLIENT.get() {
+        return Ok(c);
+    }
+    let built = Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(180))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(8)
+        .tcp_nodelay(true)
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let _ = CLIENT.set(built);
+    Ok(CLIENT.get().expect("client initialized"))
+}
 
 pub fn run_provider_turn(params: AgentTurnParams) {
     let tx = params.tx.clone();
@@ -49,10 +67,10 @@ pub fn run_provider_turn(params: AgentTurnParams) {
         return;
     }
 
-    let client = match Client::builder().timeout(Duration::from_secs(180)).build() {
+    let client = match shared_http_client() {
         Ok(c) => c,
         Err(e) => {
-            let _ = tx.send(AgentEvent::Finished(Err(format!("HTTP client error: {e}"))));
+            let _ = tx.send(AgentEvent::Finished(Err(e)));
             return;
         }
     };
@@ -76,10 +94,7 @@ pub fn single_shot_text(
     if config.kind != ProviderKind::Ollama && config.api_key.trim().is_empty() {
         return Err("Falta API key para ejecutar el subagente/tarea.".to_string());
     }
-    let client = Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()
-        .map_err(|e| format!("HTTP client: {e}"))?;
+    let client = shared_http_client()?;
     let (api_model, _) = resolve_api_model(&config.model);
 
     match config.kind {
@@ -657,13 +672,16 @@ fn gemini_stream_request(
             .and_then(|v| v.as_array())
         {
             for part in parts {
-                if let Some(txt) = part.get("text").and_then(|t| t.as_str()) {
-                    if !txt.is_empty() {
-                        if !started {
-                            started = true;
-                            let _ = tx.send(AgentEvent::StreamStart);
+                let is_thought = part.get("thought").and_then(|v| v.as_bool()).unwrap_or(false);
+                if !is_thought {
+                    if let Some(txt) = part.get("text").and_then(|t| t.as_str()) {
+                        if !txt.is_empty() {
+                            if !started {
+                                started = true;
+                                let _ = tx.send(AgentEvent::StreamStart);
+                            }
+                            let _ = tx.send(AgentEvent::StreamDelta(txt.to_string()));
                         }
-                        let _ = tx.send(AgentEvent::StreamDelta(txt.to_string()));
                     }
                 }
                 all_parts.push(part.clone());

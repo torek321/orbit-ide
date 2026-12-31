@@ -62,7 +62,7 @@ pub fn load_skills_with_precedence(workspace: &str, extra_roots: &[String]) -> V
 
 fn scan_skill_root(dir: &Path, scope: &str, seen: &mut HashSet<String>) -> Vec<SkillInfo> {
     let mut out = Vec::new();
-    scan_dir(dir, scope, 0, 5, seen, &mut out);
+    scan_dir(dir, scope, 0, 3, seen, &mut out);
     out
 }
 
@@ -88,7 +88,33 @@ fn scan_dir(
         if path.is_dir() {
             if matches!(
                 file_name.as_str(),
-                ".git" | "target" | "node_modules" | ".next" | "dist"
+                ".git"
+                    | "target"
+                    | "node_modules"
+                    | ".next"
+                    | "dist"
+                    | "build"
+                    | "AppData"
+                    | ".cargo"
+                    | ".rustup"
+                    | ".cache"
+                    | ".local"
+                    | ".npm"
+                    | ".nuget"
+                    | ".vscode"
+                    | "OneDrive"
+                    | "Downloads"
+                    | "Pictures"
+                    | "Videos"
+                    | "Music"
+                    | "Favorites"
+                    | "Links"
+                    | "Saved Games"
+                    | "Contacts"
+                    | "Searches"
+                    | "Library"
+                    | "scoop"
+                    | "go"
             ) {
                 continue;
             }
